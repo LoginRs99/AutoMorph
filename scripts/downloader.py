@@ -220,6 +220,10 @@ class Downloader:
     def goopdl(self, package_name: str, arch: str, versioncode: str, outer_dir: Path, split_dir: Path) -> tuple[bool, str]:
         logger.info(" ├── Downloading Google Play package...")
 
+        if split_dir.exists():
+            shutil.rmtree(split_dir, ignore_errors=True)
+        split_dir.mkdir(parents=True, exist_ok=True)
+
         cmd = ["goopdl", "download", package_name, "--output", str(split_dir), "--arch", arch, "--version", str(versioncode), "--splits"]
 
         try:

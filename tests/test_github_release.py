@@ -1004,6 +1004,38 @@ class TestGitHubRelease(unittest.TestCase):
         mock_apobj.notify.assert_called_once()
         self.assertEqual(mock_apobj.notify.call_args.kwargs["title"], "AutoMorph: 4 apps released")
 
+    def test_17_goopdl_clears_stale_split_dir(self) -> None:
+        fake_pyaxml = MagicMock()
+        fake_apkpure = MagicMock()
+        with patch.dict(sys.modules, {"pyaxmlparser": fake_pyaxml, "apkpure_fetcher": fake_apkpure}):
+            import importlib
+            import downloader
+            importlib.reload(downloader)
+
+            outer_dir = self.tmp / "apps" / "original" / "ginlemon.flowerfree" / "6.6 build 030"
+            split_dir = outer_dir / "ginlemon.flowerfree"
+            split_dir.mkdir(parents=True, exist_ok=True)
+            stale_apk = split_dir / "ginlemon.flowerfree-660290-config.arm64_v8a.apk"
+            stale_apk.write_bytes(b"STALE_660290")
+
+            def fake_run(cmd, check=True, text=True, capture_output=True):
+                new_apk = split_dir / "ginlemon.flowerfree-660300-config.arm64_v8a.apk"
+                new_apk.write_bytes(b"NEW_660300")
+                return MagicMock(returncode=0)
+
+            dl = downloader.Downloader(self.tmp / "apps" / "original", "arm64-v8a", self.tmp)
+            with patch("downloader.subprocess.run", side_effect=fake_run):
+                ok, reason = dl.goopdl("ginlemon.flowerfree", "arm64-v8a", "660300", outer_dir, split_dir)
+
+            self.assertTrue(ok)
+            self.assertEqual(reason, "success")
+            self.assertFalse(stale_apk.exists())
+            xapk_path = outer_dir / "ginlemon.flowerfree.xapk"
+            self.assertTrue(xapk_path.is_file())
+            with zipfile.ZipFile(xapk_path, "r") as zf:
+                names = zf.namelist()
+            self.assertEqual(names, ["ginlemon.flowerfree-660300-config.arm64_v8a.apk"])
+
 
 if __name__ == "__main__":
     unittest.main()
