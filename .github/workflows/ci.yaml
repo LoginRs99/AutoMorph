@@ -65,11 +65,13 @@ jobs:
           }
           trap cleanup EXIT
 
+          ready=false
           for attempt in $(seq 1 30); do
             if curl --fail --silent --max-time 3 http://127.0.0.1:18080/api/status > /tmp/automorph-status.json; then
               python -m json.tool /tmp/automorph-status.json >/dev/null
               cat /tmp/automorph-status.json
-              exit 0
+              ready=true
+              break
             fi
 
             state="$(docker inspect --format='{{.State.Running}}' automorph-smoke 2>/dev/null || true)"
@@ -80,6 +82,14 @@ jobs:
             sleep 2
           done
 
-          docker logs automorph-smoke
-          echo "AutoMorph did not become ready within 60 seconds."
-          exit 1
+          if [ "$ready" != "true" ]; then
+            docker logs automorph-smoke
+            echo "AutoMorph did not become ready within 60 seconds."
+            exit 1
+          fi
+
+          echo "Checking that the trimmed Java runtime contains java.net.http..."
+          docker exec automorph-smoke java --list-modules | grep -q '^java.net.http@'
+
+          echo "Checking that Morphe CLI starts and resolves its version..."
+          docker exec automorph-smoke java -jar /automorph/tools/morphe.jar --version
