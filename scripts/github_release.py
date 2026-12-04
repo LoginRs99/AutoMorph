@@ -325,7 +325,8 @@ def _resolve_app_slugs(
 def _get_active_packages(project_root: Path) -> set[str] | None:
     """
     Reads `tools/automorph-data/config.yaml` and returns the set of active
-    (uncommented) package names. Returns None if config.yaml is missing or unreadable.
+    (uncommented) package names. Returns None only when config.yaml is absent;
+    malformed or unreadable configuration returns an empty set to fail closed.
     """
     config_path = project_root / "tools" / "automorph-data" / "config.yaml"
     if not config_path.is_file():
