@@ -30,7 +30,14 @@ from .runner import runner
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("automorph.api")
 
-app = FastAPI(title="AutoMorph Management API", version="2.1.0")
+# AutoMorph uses standard Python logging and does not configure an OpenTelemetry log provider.
+# Disable FastAPI's optional native OTel log bridge; its default path is incompatible
+# with the keyword-only get_logger API in opentelemetry-api 1.46+.
+app = FastAPI(
+    title="AutoMorph Management API",
+    version="2.1.0",
+    telemetry={"logs": False},
+)
 
 # Enable gzip compression for responses >= 1000 bytes (e.g. 3.6MB catalog -> ~250KB),
 # but exclude Android APKs and binary streams so they stream uncompressed with Content-Length intact.
