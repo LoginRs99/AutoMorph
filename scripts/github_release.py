@@ -114,6 +114,23 @@ def _slugify_label(label: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(label).lower()).strip("-")
 
 
+def _normalize_release_version(version_name: str) -> str:
+    """Returns a Git-ref-safe, readable token without changing the app version metadata."""
+    raw = str(version_name or "").strip()
+    token = re.sub(r"[^A-Za-z0-9._-]+", "-", raw)
+    token = re.sub(r"-+", "-", token)
+    token = re.sub(r"\\.{2,}", ".", token)
+    token = token.strip(".-")
+    if token.lower().endswith(".lock"):
+        token = token[:-5] + "-lock"
+    if not token:
+        token = "version-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    if len(token) > 100:
+        suffix = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+        token = token[:89].rstrip(".-") + "-" + suffix
+    return token
+
+
 KNOWN_APP_NAMES: dict[str, str] = {
     "com.zhiliaoapp.musically": "TikTok",
     "com.ss.android.ugc.trill": "TikTok",
@@ -1199,7 +1216,7 @@ def publish_package(
         and sha256
         and existing_entry.get("sha256") == sha256
     ):
-        existing_tag = existing_entry.get("tag") or f"{resolved_slug}-v{version_name}"
+        existing_tag = existing_entry.get("tag") or f"{resolved_slug}-v{_normalize_release_version(version_name)}"
         existing_slug = str(existing_entry.get("slug") or resolved_slug)
         obtainium_deeplink = _build_obtainium_deeplink(
             _build_obtainium_app_entry(
@@ -1245,8 +1262,9 @@ def publish_package(
     applied_patches = _extract_applied_patches(version_entry)
     diff_info = _compute_release_diff(package_name, version_name, applied_patches, prev_entry)
 
-    tag = f"{resolved_slug}-v{version_name}"
-    asset_name = f"{resolved_slug}-{version_name}-{arch}-morphe.apk"
+    safe_version = _normalize_release_version(version_name)
+    tag = f"{resolved_slug}-v{safe_version}"
+    asset_name = f"{resolved_slug}-{safe_version}-{arch}-morphe.apk"
     title = f"{clean_name} v{version_name} ({arch})"
     obtainium_deeplink = _build_obtainium_deeplink(
         _build_obtainium_app_entry(
