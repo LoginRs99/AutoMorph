@@ -76,12 +76,12 @@ docker compose -f default_compose.yaml up -d
 ```
 
 **Portainer:**
-1. Create persistent host directories (or customize the bind-mount paths in the Compose file):
+1. Create persistent host directories:
    ```bash
-   mkdir -p ./apps ./tools/morphe-data ./tools/automorph-data
+   sudo mkdir -p /opt/automorph/apps /opt/automorph/tools/morphe-data /opt/automorph/tools/automorph-data
    ```
 2. In **Portainer → Stacks → Add stack**, paste the contents of [`default_compose.yaml`](default_compose.yaml).
-3. Add the variables from [`example.env`](example.env) in the stack's Environment variables section, then deploy.
+3. Add the variables from [`example.env`](example.env) in the stack's Environment variables section. Set `AUTOMORPH_APPS_DIR`, `AUTOMORPH_MORPHE_DATA_DIR`, and `AUTOMORPH_DATA_DIR` to the absolute paths above, then deploy.
 4. Restrict the published port to a trusted LAN/Tailscale address; do not expose the unauthenticated management UI directly to the public internet.
 
 ### 4. First-Run Visual Patch Setup
