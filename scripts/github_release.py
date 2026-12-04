@@ -1200,6 +1200,17 @@ def publish_package(
         and existing_entry.get("sha256") == sha256
     ):
         existing_tag = existing_entry.get("tag") or f"{resolved_slug}-v{version_name}"
+        existing_slug = str(existing_entry.get("slug") or resolved_slug)
+        obtainium_deeplink = _build_obtainium_deeplink(
+            _build_obtainium_app_entry(
+                patched_package_name=patched_pkg,
+                clean_name=clean_name,
+                slug=existing_slug,
+                latest_version=version_name,
+                repo=repo,
+            )
+        )
+        _refresh_existing_release_obtainium_link(repo, token, existing_tag, obtainium_deeplink)
         logger.info(f"[i] Skipping {package_name} (v{version_name}): already published at {existing_tag}")
         return False
 
@@ -1443,6 +1454,54 @@ def _build_obtainium_deeplink(app_entry: dict[str, Any]) -> str:
     encoded_app = quote(json.dumps(app_entry, separators=(",", ":")), safe="")
     deep_link = f"obtainium://app/{encoded_app}"
     return f"https://apps.obtainium.imranr.dev/redirect?r={deep_link}"
+
+
+def _refresh_existing_release_obtainium_link(
+    repo: str,
+    token: str,
+    tag: str,
+    obtainium_deeplink: str,
+) -> bool:
+    """Refreshes the Obtainium link in an existing release without touching its APK asset."""
+    if not tag or not obtainium_deeplink:
+        return False
+
+    owner, repo_name = repo.split("/", 1)
+    headers = _github_headers(token)
+    tag_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/tags/{quote(tag, safe='')}"
+    try:
+        response = requests.get(tag_url, headers=headers, timeout=REQUEST_TIMEOUT)
+        if response.status_code == 404:
+            return False
+        response.raise_for_status()
+        release_data = response.json()
+        release_id = release_data.get("id")
+        body = str(release_data.get("body") or "")
+        if not release_id or not body:
+            return False
+
+        link_pattern = re.compile(r"(\\[📲 Add to Obtainium\\]\\()[^)]+(\\))")
+        updated_body, replacements = link_pattern.subn(
+            lambda match: f"{match.group(1)}{obtainium_deeplink}{match.group(2)}",
+            body,
+            count=1,
+        )
+        if not replacements or updated_body == body:
+            return False
+
+        release_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/{release_id}"
+        update_response = requests.patch(
+            release_url,
+            headers=headers,
+            json={"body": updated_body},
+            timeout=REQUEST_TIMEOUT,
+        )
+        update_response.raise_for_status()
+        logger.info(f" └── [✓] Refreshed Obtainium link in existing release {tag}.")
+        return True
+    except Exception as e:
+        logger.warning(f"[!] Could not refresh Obtainium link in existing release {tag}: {e}")
+        return False
 
 
 def build_obtainium_github_export(

@@ -240,6 +240,55 @@ class TestGitHubRelease(unittest.TestCase):
         imported_entry = json.loads(unquote(redirect_uri.removeprefix("obtainium://app/")))
         self.assertEqual(imported_entry, app_entry)
 
+    def test_3a_unchanged_apk_refreshes_obtainium_release_link_without_reupload(self) -> None:
+        apk_path = self.tmp / "unchanged.apk"
+        apk_path.write_bytes(b"existing patched APK")
+        version_entry = _make_patched_entry(
+            "com.example.app", "1.2.3", 123, apk_path, ["Patch A"], clean_name="Example App"
+        )
+        existing_tag = "example-app-v1.2.3"
+        release_state = {
+            "com.example.app": {
+                "1.2.3": {
+                    "sha256": version_entry["file"]["sha256"],
+                    "slug": "example-app",
+                    "tag": existing_tag,
+                    "release_id": 42,
+                }
+            }
+        }
+        old_url = "https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://app/%7B%7D"
+        old_body = f"**[📲 Add to Obtainium]({old_url})** · **[⬇ Download APK](https://example.test/app.apk)**"
+        get_response = MagicMock(status_code=200)
+        get_response.json.return_value = {"id": 42, "body": old_body}
+        patch_response = MagicMock(status_code=200)
+
+        with patch("github_release._inspect_apk_manifest", return_value={"package_name": "com.example.app"}), \\
+             patch("github_release.requests.get", return_value=get_response) as mock_get, \\
+             patch("github_release.requests.patch", return_value=patch_response) as mock_patch, \\
+             patch("github_release.requests.post") as mock_post:
+            result = github_release.publish_package(
+                package_name="com.example.app",
+                version_name="1.2.3",
+                version_entry=version_entry,
+                repo="user/builds",
+                token="token",
+                release_state=release_state,
+                slug="example-app",
+                project_root=self.tmp,
+                state_dir=self.state_dir,
+            )
+
+        self.assertFalse(result)
+        mock_get.assert_called_once()
+        mock_patch.assert_called_once()
+        mock_post.assert_not_called()
+        update_payload = mock_patch.call_args.kwargs["json"]
+        self.assertIn("https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/", update_payload["body"])
+        self.assertNotIn("redirect.html", update_payload["body"])
+        self.assertIn("https://example.test/app.apk", update_payload["body"])
+
+
     def test_4_prune_matches_slug_and_legacy_package_tags(self) -> None:
         mock_releases = [
             {"id": 1, "tag_name": "tiktok-v44.6.3", "created_at": "2026-11-26T12:00:00Z"},
