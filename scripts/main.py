@@ -109,7 +109,7 @@ def main(project_root: Path, conf: dict) -> None:
                     morphe.morphe_location,
                     state_dir,
                     architecture,
-                    morphe.enabled_patches_per_app,
+                    getattr(morphe, "enabled_patches_per_app", {}),
                 )
 
             manager.build_all_jsons(state_dir, patched_json, base_url)
