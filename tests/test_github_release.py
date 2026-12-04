@@ -14,6 +14,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from urllib.parse import parse_qs, unquote, urlparse
 from unittest.mock import MagicMock, patch
 import zipfile
 
@@ -230,7 +231,14 @@ class TestGitHubRelease(unittest.TestCase):
         self.assertEqual(settings["filterReleasesByRegEx"], "^tiktok-v")
         self.assertEqual(settings["apkFilterRegEx"], r"^tiktok-.*\.apk$")
         deeplink = github_release._build_obtainium_deeplink(app_entry)
-        self.assertTrue(deeplink.startswith("https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://app/"))
+        parsed_link = urlparse(deeplink)
+        self.assertEqual(parsed_link.scheme, "https")
+        self.assertEqual(parsed_link.netloc, "apps.obtainium.imranr.dev")
+        self.assertEqual(parsed_link.path, "/redirect")
+        redirect_uri = parse_qs(parsed_link.query).get("r", [""])[0]
+        self.assertTrue(redirect_uri.startswith("obtainium://app/"))
+        imported_entry = json.loads(unquote(redirect_uri.removeprefix("obtainium://app/")))
+        self.assertEqual(imported_entry, app_entry)
 
     def test_4_prune_matches_slug_and_legacy_package_tags(self) -> None:
         mock_releases = [
@@ -309,12 +317,15 @@ class TestGitHubRelease(unittest.TestCase):
             self.assertTrue(updated)
             put_json = mock_put.call_args.kwargs["json"]
             decoded = base64.b64decode(put_json["content"]).decode("utf-8")
-            self.assertIn("| App | Version | Size | Android SDK | Patches | Updated (UTC) | Download |", decoded)
+            self.assertIn("| App | Version | Size | Android SDK | Patches | Updated (UTC) | Links |", decoded)
             self.assertIn("img.shields.io/badge/Active_Apps-1", decoded)
             self.assertIn("> [!TIP]", decoded)
             self.assertIn("API 26–35", decoded)
             self.assertIn("| **TikTok** (`tiktok`) | `v44.6.3` | 10.00 MB | API 26–35 | 2 | 2026-11-26 |", decoded)
-            self.assertIn("https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://app/", decoded)
+            self.assertIn("https://apps.obtainium.imranr.dev/redirect?r=", decoded)
+            self.assertEqual(decoded.count("https://apps.obtainium.imranr.dev/redirect?r="), 1)
+            self.assertIn("confirm the imported app list", decoded)
+            self.assertNotIn("1-Click Obtainium", decoded)
             self.assertIn("<details><summary><strong>TikTok</strong>", decoded)
             self.assertIn("| **Source Package** | `com.zhiliaoapp.musically` |", decoded)
             self.assertIn("- Remove ads", decoded)
@@ -389,7 +400,7 @@ class TestGitHubRelease(unittest.TestCase):
             cat_json = json.loads(base64.b64decode(mock_put_cat.call_args.kwargs["json"]["content"]).decode("utf-8"))
             self.assertEqual(cat_json["apps"][0]["slug"], "tiktok")
             self.assertEqual(cat_json["apps"][0]["patch_count"], 1)
-            self.assertTrue(cat_json["apps"][0]["obtainium_add_url"].startswith("https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://app/"))
+            self.assertTrue(cat_json["apps"][0]["obtainium_add_url"].startswith("https://apps.obtainium.imranr.dev/redirect?r="))
 
             cat_again = github_release.publish_repo_catalog(
                 self.state_dir, self.patched_json, release_state, "user/builds", "tok", project_root=self.tmp
@@ -723,7 +734,7 @@ class TestGitHubRelease(unittest.TestCase):
         data = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(data["apps"][0]["id"], "com.lg.android.piko")
         deeplink = github_release._build_obtainium_deeplink(data["apps"][0])
-        self.assertTrue(deeplink.startswith("https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://app/"))
+        self.assertTrue(deeplink.startswith("https://apps.obtainium.imranr.dev/redirect?r="))
         self.assertIn("com.lg.android.piko", deeplink)
 
         with patch.dict(os.environ, {}, clear=True):
@@ -763,7 +774,7 @@ class TestGitHubRelease(unittest.TestCase):
         self.assertIn("https://img.shields.io/badge/Version-", body)
         self.assertIn("style=flat-square", body)
         self.assertIn("https://img.shields.io/badge/Package%20ID-com.lg.android.piko-6366F1?style=flat-square", body)
-        self.assertIn("[📲 Add to Obtainium](https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://app/", body)
+        self.assertIn("[📲 Add to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=", body)
         self.assertIn("com.lg.android.piko", body)
         self.assertIn("> [!NOTE]", body)
         self.assertIn("**+1 added, -1 removed**", body)

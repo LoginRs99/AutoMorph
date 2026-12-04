@@ -1439,9 +1439,11 @@ def _build_obtainium_app_entry(
 
 
 def _build_obtainium_deeplink(app_entry: dict[str, Any]) -> str:
-    """Returns an Obtainium HTTPS redirect URL for 1-click single-app import."""
-    encoded = quote(json.dumps(app_entry, separators=(",", ":")), safe="")
-    return f"https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://app/{encoded}"
+    """Returns the official Obtainium redirect URL for a single-app import."""
+    encoded_app = quote(json.dumps(app_entry, separators=(",", ":")), safe="")
+    deep_link = f"obtainium://app/{encoded_app}"
+    encoded_deep_link = quote(deep_link, safe="")
+    return f"https://apps.obtainium.imranr.dev/redirect?r={encoded_deep_link}"
 
 
 def build_obtainium_github_export(
@@ -1764,10 +1766,12 @@ def publish_repo_readme(
         "Automated Android APK builds patched locally with **AutoMorph** & **Morphe Desktop** and distributed via GitHub Releases.",
         "",
         "> [!TIP]",
-        "> **Quick-Install with Obtainium (1-Click Import)**",
-        "> 1. Copy or import the config URL: `" + config_url + "`",
-        "> 2. In Obtainium, open **Import/Export → Obtainium Import** (`Verify Latest Tag: OFF` is pre-configured for all apps).",
+        "> **Import into Obtainium**",
+        "> 1. Download the [Obtainium configuration](`" + config_url + "`) onto your Android device.",
+        "> 2. In Obtainium, open **Import/Export → Obtainium Import** and select the downloaded JSON file.",
         "> 3. *(Private repo only)* Add a read-only GitHub PAT under **Settings → Source-Specific → GitHub PAT**.",
+        ">",
+        "> Obtainium asks you to confirm the imported app list before adding it; this does not silently install apps.",
         ">",
         "> Browse: [**CHANGELOG.md**](./CHANGELOG.md) · [**catalog.json**](./catalog.json)",
         "",
@@ -1781,7 +1785,7 @@ def publish_repo_readme(
         "",
         "## Available Builds",
         "",
-        "| App | Version | Size | Android SDK | Patches | Updated (UTC) | Download |",
+        "| App | Version | Size | Android SDK | Patches | Updated (UTC) | Links |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
 
@@ -1799,7 +1803,7 @@ def publish_repo_readme(
             upd_cell = r["updated_at"][:10] if r["updated_at"] else "-"
             lines.append(
                 f"| {app_cell} | {ver_cell} | {r['file_size']} | {sdk_cell} | "
-                f"{patches_cell} | {upd_cell} | **[⬇ APK]({r['apk_url']})** · **[📲 Obtainium]({r['obtainium_add_url']})** |"
+                f"{patches_cell} | {upd_cell} | **[⬇ APK]({r['apk_url']})** · **[📲 Add to Obtainium]({r['obtainium_add_url']})** |"
             )
     else:
         lines.append("| *No active published builds* | - | - | - | - | - | - |")
@@ -1825,7 +1829,6 @@ def publish_repo_readme(
             lines.append(f"| **APK SHA-256** | `{r['sha256']}` |")
             lines.append(f"| **Signing Cert SHA-256** | `{r['cert_sha256'] or 'N/A'}` |")
             lines.append(f"| **Patch Sources** | {repos_str} |")
-            lines.append(f"| **1-Click Obtainium** | [📲 Add to Obtainium]({r['obtainium_add_url']}) |")
             lines.append("")
             lines.append("**Applied Patches:**")
             if r["applied_patches"]:
