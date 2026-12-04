@@ -263,10 +263,12 @@ class TestGitHubRelease(unittest.TestCase):
         get_response.json.return_value = {"id": 42, "body": old_body}
         patch_response = MagicMock(status_code=200)
 
-        with patch("github_release._inspect_apk_manifest", return_value={"package_name": "com.example.app"}), \\
-             patch("github_release.requests.get", return_value=get_response) as mock_get, \\
-             patch("github_release.requests.patch", return_value=patch_response) as mock_patch, \\
-             patch("github_release.requests.post") as mock_post:
+        with (
+            patch("github_release._inspect_apk_manifest", return_value={"package_name": "com.example.app"}),
+            patch("github_release.requests.get", return_value=get_response) as mock_get,
+            patch("github_release.requests.patch", return_value=patch_response) as mock_patch,
+            patch("github_release.requests.post") as mock_post,
+        ):
             result = github_release.publish_package(
                 package_name="com.example.app",
                 version_name="1.2.3",
