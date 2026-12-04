@@ -1014,7 +1014,7 @@ class TestGitHubRelease(unittest.TestCase):
         self.assertIn("README.md", uploaded_files)
         self.assertIn("CHANGELOG.md", uploaded_files)
         self.assertIn("catalog.json", uploaded_files)
-        self.assertIn("obtainium://app/", uploaded_files["README.md"])
+        self.assertIn("https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F", uploaded_files["README.md"])
         cat = json.loads(uploaded_files["catalog.json"])
         self.assertTrue(any(a["patched_package"] == "com.lg.android.piko" for a in cat["apps"]))
         mock_apobj.notify.assert_called_once()
