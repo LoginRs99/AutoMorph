@@ -148,5 +148,39 @@ class TestReleaseSafetyRegressions(unittest.TestCase):
         )
 
 
+    def test_active_package_filter_supports_current_and_legacy_config(self) -> None:
+        config_path = self.root / "tools" / "automorph-data" / "config.yaml"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+
+        config_path.write_text(
+            "packages:\\n"
+            "  - package_name: com.example.current\\n"
+            "  # - package_name: com.example.disabled\\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            github_release._get_active_packages(self.root),
+            {"com.example.current"},
+        )
+
+        config_path.write_text(
+            "apps:\\n"
+            "  - package: com.example.legacy\\n"
+            "  # - package: com.example.legacy-disabled\\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            github_release._get_active_packages(self.root),
+            {"com.example.legacy"},
+        )
+
+    def test_active_package_filter_fails_closed_for_invalid_config(self) -> None:
+        config_path = self.root / "tools" / "automorph-data" / "config.yaml"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text("packages: not-a-list\\n", encoding="utf-8")
+
+        self.assertEqual(github_release._get_active_packages(self.root), set())
+
+
 if __name__ == "__main__":
     unittest.main()
