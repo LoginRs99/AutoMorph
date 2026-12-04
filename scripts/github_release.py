@@ -67,9 +67,9 @@ def _write_json(data: dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with tmp_path.open("w", encoding="utf-8", newline="\\n") as stream:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as stream:
             json.dump(data, stream, indent=2)
-            stream.write("\\n")
+            stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(tmp_path, path)
