@@ -1,11 +1,18 @@
 services:
   automorph:
-    image: ghcr.io/holjab/automorph:latest
+    image: ghcr.io/loginrs99/automorph:latest
     container_name: automorph
     restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
+      - TZ=${TZ:-Etc/UTC}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GOOPDL_ACCOUNT_EMAIL=${GOOPDL_ACCOUNT_EMAIL:-}
+      - GOOPDL_AAS_TOKEN=${GOOPDL_AAS_TOKEN:-}
+      - SMTP_USERNAME=${SMTP_USERNAME:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - FORCE_GITHUB_RELEASE=${FORCE_GITHUB_RELEASE:-false}
       - TAILSCALE_FUNNEL_URL=${TAILSCALE_FUNNEL_URL:-}
       - BASE_URL=${BASE_URL:-}
       - GITHUB_RELEASE_REPO=${GITHUB_RELEASE_REPO:-}
