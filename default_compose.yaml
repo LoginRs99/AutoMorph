@@ -1,12 +1,25 @@
 services:
   automorph:
-    image: ghcr.io/holjab/automorph:latest
+    image: ${AUTOMORPH_IMAGE:-ghcr.io/loginrs99/automorph:latest}
     container_name: automorph
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "${AUTOMORPH_BIND_IP:-0.0.0.0}:${AUTOMORPH_PORT:-8080}:8080"
     environment:
+      - TZ=${TZ:-Etc/UTC}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GOOPDL_ACCOUNT_EMAIL=${GOOPDL_ACCOUNT_EMAIL:-}
+      - GOOPDL_AAS_TOKEN=${GOOPDL_AAS_TOKEN:-}
+      - SMTP_USERNAME=${SMTP_USERNAME:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - FORCE_GITHUB_RELEASE=${FORCE_GITHUB_RELEASE:-false}
       - TAILSCALE_FUNNEL_URL=${TAILSCALE_FUNNEL_URL:-}
+      - CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
+      - CLOUDFLARE_TUNNEL_URL=${CLOUDFLARE_TUNNEL_URL:-}
+      - PANGOLIN_ENDPOINT=${PANGOLIN_ENDPOINT:-}
+      - PANGOLIN_ID=${PANGOLIN_ID:-}
+      - PANGOLIN_SECRET=${PANGOLIN_SECRET:-}
+      - PANGOLIN_URL=${PANGOLIN_URL:-}
       - BASE_URL=${BASE_URL:-}
       - GITHUB_RELEASE_REPO=${GITHUB_RELEASE_REPO:-}
       - GITHUB_RELEASE_TOKEN=${GITHUB_RELEASE_TOKEN:-}
@@ -19,12 +32,10 @@ services:
       - GITHUB_RELEASE_UPDATE_CHANGELOG=${GITHUB_RELEASE_UPDATE_CHANGELOG:-true}
       - GITHUB_RELEASE_UPDATE_CATALOG=${GITHUB_RELEASE_UPDATE_CATALOG:-true}
       - ALLOW_CERT_CHANGE=${ALLOW_CERT_CHANGE:-false}
-    env_file:
-      - .env
     volumes:
-      - ./apps:/automorph/apps:rw
-      - ./tools/morphe-data:/automorph/tools/morphe-data:rw
-      - ./tools/automorph-data:/automorph/tools/automorph-data:rw
+      - ${AUTOMORPH_APPS_DIR:-./apps}:/automorph/apps:rw
+      - ${AUTOMORPH_MORPHE_DATA_DIR:-./tools/morphe-data}:/automorph/tools/morphe-data:rw
+      - ${AUTOMORPH_DATA_DIR:-./tools/automorph-data}:/automorph/tools/automorph-data:rw
 
   cloudflared:
     image: cloudflare/cloudflared:latest

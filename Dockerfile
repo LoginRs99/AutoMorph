@@ -23,9 +23,11 @@ RUN KEYSTORE=$(find /usr/lib/jvm -name cacerts | head -n 1) && \
     test -s /rootfs/opt/java/runtime/lib/security/cacerts && \
     /rootfs/opt/java/runtime/bin/java -version
 
-ARG MORPHE_VERSION=2.3.0
+ARG MORPHE_VERSION=2.6.2
+ARG MORPHE_SHA256=14bb2853a3130b6201611bd00ab62ee0e31e85f526bee4e7aab5c9b75e6db61c
 RUN wget -q -O /rootfs/automorph/tools/morphe-desktop-${MORPHE_VERSION}-all.jar \
     "https://github.com/MorpheApp/morphe-desktop/releases/download/v${MORPHE_VERSION}/morphe-desktop-${MORPHE_VERSION}-all.jar" && \
+    echo "${MORPHE_SHA256}  /rootfs/automorph/tools/morphe-desktop-${MORPHE_VERSION}-all.jar" | sha256sum -c - && \
     ln -sf "/automorph/tools/morphe-desktop-${MORPHE_VERSION}-all.jar" /rootfs/automorph/tools/morphe.jar
 
 

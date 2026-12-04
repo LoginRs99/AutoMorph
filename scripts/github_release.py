@@ -24,6 +24,7 @@ import subprocess
 from typing import Any
 from urllib.parse import quote
 import zipfile
+import uuid
 
 from dotenv import load_dotenv
 import requests
@@ -62,9 +63,18 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _write_json(data: dict[str, Any], path: Path) -> None:
-    """Writes a dict as formatted UTF-8 JSON, creating parent directories if needed."""
+    """Atomically writes formatted UTF-8 JSON to avoid corrupting state on interruption."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as stream:
+            json.dump(data, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def _parse_bool_env(name: str, default: bool = False) -> bool:
@@ -315,7 +325,8 @@ def _resolve_app_slugs(
 def _get_active_packages(project_root: Path) -> set[str] | None:
     """
     Reads `tools/automorph-data/config.yaml` and returns the set of active
-    (uncommented) package names. Returns None if config.yaml is missing or unreadable.
+    (uncommented) package names. Returns None only when config.yaml is absent;
+    malformed or unreadable configuration returns an empty set to fail closed.
     """
     config_path = project_root / "tools" / "automorph-data" / "config.yaml"
     if not config_path.is_file():
@@ -323,20 +334,22 @@ def _get_active_packages(project_root: Path) -> set[str] | None:
     try:
         data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
-            return None
-        packages = data.get("packages") or []
+            logger.warning(f"[!] Invalid app config in {config_path}; refusing to publish unverified package set.")
+            return set()
+        packages = data.get("packages") or data.get("apps") or []
         if not isinstance(packages, list):
-            return None
+            logger.warning(f"[!] Invalid packages list in {config_path}; refusing to publish unverified package set.")
+            return set()
         active: set[str] = set()
         for pkg in packages:
             if isinstance(pkg, dict):
-                name = str(pkg.get("package_name") or "").strip()
+                name = str(pkg.get("package_name") or pkg.get("package") or "").strip()
                 if name:
                     active.add(name)
         return active
     except Exception as e:
-        logger.warning(f"[!] Failed to read active packages from {config_path}: {e}")
-        return None
+        logger.warning(f"[!] Failed to read active packages from {config_path}; refusing to publish unverified package set: {e}")
+        return set()
 
 
 def _get_excluded_packages() -> set[str]:
@@ -953,45 +966,43 @@ def _upsert_release_and_upload(
     content_type: str,
 ) -> tuple[int, str]:
     """
-    Gets or creates a GitHub Release by `tag`, deletes any existing asset matching
-    `asset_name`, and streams `asset_path` to the release.
-    Returns `(release_id, release_url)`.
+    Creates or updates a GitHub Release and replaces its APK asset safely.
+
+    The new APK is uploaded under a temporary name and only promoted after the
+    upload succeeds. An existing asset is renamed as a backup before promotion
+    and restored if promotion fails, preventing a failed upload from deleting
+    the last working download.
     """
     owner, repo_name = repo.split("/", 1)
     headers = _github_headers(token)
-
     tag_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/tags/{quote(tag, safe='')}"
     resp = requests.get(tag_url, headers=headers, timeout=REQUEST_TIMEOUT)
 
+    existing_asset = None
     if resp.status_code == 200:
         release_data = resp.json()
         release_id = release_data["id"]
         release_url = release_data.get("html_url", "")
-        for asset in release_data.get("assets", []):
-            if asset.get("name") == asset_name:
-                del_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/assets/{asset['id']}"
-                del_resp = requests.delete(del_url, headers=headers, timeout=REQUEST_TIMEOUT)
-                if del_resp.status_code not in (200, 204, 404):
-                    del_resp.raise_for_status()
+        existing_asset = next(
+            (asset for asset in release_data.get("assets", []) if asset.get("name") == asset_name),
+            None,
+        )
         patch_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/{release_id}"
-        patch_payload = {
-            "name": title,
-            "body": body,
-            "draft": False,
-            "prerelease": False,
-        }
-        patch_resp = requests.patch(patch_url, headers=headers, json=patch_payload, timeout=REQUEST_TIMEOUT)
+        patch_resp = requests.patch(
+            patch_url,
+            headers=headers,
+            json={"name": title, "body": body, "draft": False, "prerelease": False},
+            timeout=REQUEST_TIMEOUT,
+        )
         patch_resp.raise_for_status()
     elif resp.status_code == 404:
         create_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases"
-        payload = {
-            "tag_name": tag,
-            "name": title,
-            "body": body,
-            "draft": False,
-            "prerelease": False,
-        }
-        create_resp = requests.post(create_url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
+        create_resp = requests.post(
+            create_url,
+            headers=headers,
+            json={"tag_name": tag, "name": title, "body": body, "draft": False, "prerelease": False},
+            timeout=REQUEST_TIMEOUT,
+        )
         create_resp.raise_for_status()
         release_data = create_resp.json()
         release_id = release_data["id"]
@@ -1000,11 +1011,14 @@ def _upsert_release_and_upload(
         resp.raise_for_status()
         raise RuntimeError(f"Unexpected status {resp.status_code} querying tag {tag}")
 
+    asset_base = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/assets"
+    upload_name = f".{asset_name}.uploading-{uuid.uuid4().hex}"
     upload_url = (
         f"{GITHUB_UPLOADS_BASE}/repos/{owner}/{repo_name}"
-        f"/releases/{release_id}/assets?name={quote(asset_name, safe='')}"
+        f"/releases/{release_id}/assets?name={quote(upload_name, safe='')}"
     )
     upload_headers = _github_headers(token, content_type=content_type)
+
     with asset_path.open("rb") as asset_stream:
         up_resp = requests.post(
             upload_url,
@@ -1012,7 +1026,63 @@ def _upsert_release_and_upload(
             data=asset_stream,
             timeout=UPLOAD_TIMEOUT,
         )
-        up_resp.raise_for_status()
+    up_resp.raise_for_status()
+    uploaded_id = up_resp.json().get("id")
+    if not uploaded_id:
+        raise RuntimeError("GitHub accepted the temporary APK upload but returned no asset ID.")
+
+    backup_name = None
+    if existing_asset and existing_asset.get("id"):
+        backup_name = f".{asset_name}.previous-{uuid.uuid4().hex}"
+        rename_old = requests.patch(
+            f"{asset_base}/{existing_asset['id']}",
+            headers=headers,
+            json={"name": backup_name},
+            timeout=REQUEST_TIMEOUT,
+        )
+        try:
+            rename_old.raise_for_status()
+        except Exception:
+            requests.delete(f"{asset_base}/{uploaded_id}", headers=headers, timeout=REQUEST_TIMEOUT)
+            raise
+
+    try:
+        promote = requests.patch(
+            f"{asset_base}/{uploaded_id}",
+            headers=headers,
+            json={"name": asset_name},
+            timeout=REQUEST_TIMEOUT,
+        )
+        promote.raise_for_status()
+    except Exception:
+        if existing_asset and backup_name:
+            restore = requests.patch(
+                f"{asset_base}/{existing_asset['id']}",
+                headers=headers,
+                json={"name": asset_name},
+                timeout=REQUEST_TIMEOUT,
+            )
+            try:
+                restore.raise_for_status()
+            except Exception as restore_error:
+                logger.error(
+                    f"[!] Failed to restore previous asset name for {asset_name}; "
+                    f"backup remains available as {backup_name}: {restore_error}"
+                )
+        requests.delete(f"{asset_base}/{uploaded_id}", headers=headers, timeout=REQUEST_TIMEOUT)
+        raise
+
+    if existing_asset and existing_asset.get("id"):
+        delete_old = requests.delete(
+            f"{asset_base}/{existing_asset['id']}",
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+        if delete_old.status_code not in (200, 204, 404):
+            logger.warning(
+                f"[!] New APK was published, but previous backup asset {backup_name} "
+                f"could not be deleted: HTTP {delete_old.status_code}"
+            )
 
     return release_id, release_url
 
@@ -1137,17 +1207,18 @@ def publish_package(
     new_cert_sha256 = _extract_apk_cert_sha256(apk_path)
     prev_cert_sha256 = prev_entry.get("cert_sha256") if prev_entry else None
 
-    if (
-        new_cert_sha256
-        and prev_cert_sha256
-        and new_cert_sha256 != prev_cert_sha256
-        and not allow_cert_change
-    ):
+    cert_problem = None
+    if prev_cert_sha256 and not new_cert_sha256:
+        cert_problem = "Could not extract the new APK signing certificate"
+    elif new_cert_sha256 and prev_cert_sha256 and new_cert_sha256 != prev_cert_sha256:
+        cert_problem = "APK signing certificate changed"
+
+    if cert_problem and not allow_cert_change:
         logger.error(
-            f"[✗] Signing certificate mismatch for {package_name} v{version_name}! "
+            f"[✗] {cert_problem} for {package_name} v{version_name}! "
             f"Previous: {prev_cert_sha256}, New: {new_cert_sha256}. "
-            "Upload aborted to prevent INSTALL_FAILED_UPDATE_INCOMPATIBLE. "
-            "Set ALLOW_CERT_CHANGE=true in .env to override once if intentional."
+            "Upload aborted because update compatibility cannot be verified. "
+            "Set ALLOW_CERT_CHANGE=true only when an intentional signing-key change is confirmed."
         )
         if cert_mismatches is not None:
             cert_mismatches.append({
@@ -1156,6 +1227,7 @@ def publish_package(
                 "version_name": version_name,
                 "old_cert": prev_cert_sha256,
                 "new_cert": new_cert_sha256,
+                "reason": cert_problem,
             })
         return False
 
@@ -1699,6 +1771,14 @@ def publish_repo_readme(
         ">",
         "> Browse: [**CHANGELOG.md**](./CHANGELOG.md) · [**catalog.json**](./catalog.json)",
         "",
+        "## Release & Update Behavior",
+        "",
+        "- Release tags are scoped per app as `<slug>-v<upstream-version>`; APK assets include the app slug and architecture.",
+        "- Obtainium imports filter both the release tag and APK asset by app slug, with automatic architecture filtering enabled.",
+        "- The exported version remains the APK's real upstream version so it can be reconciled with Android's installed version.",
+        "",
+        "> **Same-version patch rebuilds:** if the patch set changes but the upstream app version does not, the release asset is replaced under the same tag and version. Obtainium may not report this as a new app version. This is intentional: fabricating a higher Android version would risk version reconciliation and update compatibility. Use a manual refresh/reinstall for a patch-only rebuild.",
+        "",
         "## Available Builds",
         "",
         "| App | Version | Size | Android SDK | Patches | Updated (UTC) | Download |",
@@ -2067,7 +2147,6 @@ def main(
 
         keep = _parse_keep_env(default=1)
         force = _parse_bool_env("FORCE_GITHUB_RELEASE", default=False)
-        sync_all = _parse_bool_env("GITHUB_RELEASE_SYNC_ALL", default=False)
         allow_cert_change = _parse_bool_env("ALLOW_CERT_CHANGE", default=False)
 
         patched_results = _read_json(patched_json)
@@ -2081,11 +2160,15 @@ def main(
             return {}
 
         slugs = _resolve_app_slugs(patched_results, project_root=project_root, state_dir=state_dir)
+        active_packages = _get_active_packages(project_root)
         targets: list[tuple[str, str]] = []
         seen: set[tuple[str, str]] = set()
         active_versions: dict[str, str] = {}
 
         for package_name, details in (patched or {}).items():
+            if active_packages is not None and package_name not in active_packages:
+                logger.info(f"[i] Skipping {package_name}: app is no longer configured/active.")
+                continue
             ver = details.get("version_name") if isinstance(details, dict) else None
             if not ver and package_name in patched_results:
                 ver = _select_active_version_entry(
@@ -2106,6 +2189,10 @@ def main(
         # Evaluate every package in patched.json so all packages are counted and
         # logged, even when patched from the current run is empty.
         for package_name, versions in patched_results.items():
+            if active_packages is not None and package_name not in active_packages:
+                logger.info(f"[i] Skipping {package_name}: app is no longer configured/active.")
+                skipped_count += 1
+                continue
             if not isinstance(versions, dict) or not versions:
                 checked_count += 1
                 skipped_count += 1

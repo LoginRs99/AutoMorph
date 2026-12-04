@@ -470,7 +470,7 @@ class TestGitHubRelease(unittest.TestCase):
             cfile.parent.mkdir(parents=True, exist_ok=True)
             py_compile.compile(str(py_file), cfile=str(cfile), doraise=True)
 
-        for yml_rel in ("portainer-compose.yaml", "default_compose.yaml", ".github/workflows/upstream-sync.yaml"):
+        for yml_rel in ("default_compose.yaml", ".github/workflows/upstream-sync.yaml", ".github/workflows/docker-publish.yaml", ".github/workflows/ci.yaml"):
             parsed = yaml.safe_load((REPO_ROOT / yml_rel).read_text(encoding="utf-8"))
             self.assertIsInstance(parsed, dict)
 
@@ -487,6 +487,7 @@ class TestGitHubRelease(unittest.TestCase):
         del_resp = MagicMock(status_code=204)
         patch_resp = MagicMock(status_code=200)
         post_resp = MagicMock(status_code=201)
+        post_resp.json.return_value = {"id": 888}
 
         with patch("github_release.requests.get", return_value=get_resp), \
              patch("github_release.requests.delete", return_value=del_resp) as mock_del, \
@@ -506,10 +507,14 @@ class TestGitHubRelease(unittest.TestCase):
         self.assertEqual(rel_id, 777)
         self.assertIn("tiktok-v44.6.3", rel_url)
         mock_del.assert_called_once()
-        mock_patch.assert_called_once()
-        patch_json = mock_patch.call_args.kwargs["json"]
-        self.assertIn("Rebuild of v44.6.3", patch_json["body"])
-        self.assertIn("+ New patch", patch_json["body"])
+        self.assertEqual(mock_patch.call_count, 3)
+        release_patch = mock_patch.call_args_list[0].kwargs["json"]
+        old_asset_patch = mock_patch.call_args_list[1].kwargs["json"]
+        new_asset_patch = mock_patch.call_args_list[2].kwargs["json"]
+        self.assertIn("Rebuild of v44.6.3", release_patch["body"])
+        self.assertIn("+ New patch", release_patch["body"])
+        self.assertTrue(old_asset_patch["name"].startswith(".tiktok-44.6.3-arm64-v8a-morphe.apk.previous-"))
+        self.assertEqual(new_asset_patch["name"], "tiktok-44.6.3-arm64-v8a-morphe.apk")
         mock_post.assert_called_once()
 
     def test_10_manager_suffixed_version_lookup(self) -> None:

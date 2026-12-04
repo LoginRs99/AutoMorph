@@ -455,12 +455,11 @@ def _resolve_version_entry(pkg_versions: dict, target_version: str) -> dict:
     base_ver = ver_str.split("-", 1)[0]
     if base_ver in pkg_versions and isinstance(pkg_versions[base_ver], dict):
         return pkg_versions[base_ver]
-    for k, v in pkg_versions.items():
-        ks = str(k)
-        if isinstance(v, dict) and (ks.startswith(base_ver) or base_ver.startswith(ks) or ks in ver_str or ver_str in ks):
-            return v
-    last_val = next(reversed(pkg_versions.values()))
-    return last_val if isinstance(last_val, dict) else {}
+    logger.warning(
+        f"[!] No exact version metadata match for '{target_version}'. "
+        "Skipping source version metadata fallback to avoid attaching the wrong version code."
+    )
+    return {}
 
 
 def read_json(file: Path) -> dict | None:
