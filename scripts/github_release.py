@@ -1442,8 +1442,7 @@ def _build_obtainium_deeplink(app_entry: dict[str, Any]) -> str:
     """Returns the official Obtainium redirect URL for a single-app import."""
     encoded_app = quote(json.dumps(app_entry, separators=(",", ":")), safe="")
     deep_link = f"obtainium://app/{encoded_app}"
-    encoded_deep_link = quote(deep_link, safe="")
-    return f"https://apps.obtainium.imranr.dev/redirect?r={encoded_deep_link}"
+    return f"https://apps.obtainium.imranr.dev/redirect?r={deep_link}"
 
 
 def build_obtainium_github_export(
