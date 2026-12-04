@@ -464,8 +464,6 @@ def recover_unregistered_patched_builds(
                 with ZipFile(apk_path, "r") as apk_archive:
                     if "AndroidManifest.xml" not in apk_archive.namelist():
                         raise ValueError("AndroidManifest.xml is missing")
-                    if apk_archive.testzip() is not None:
-                        raise ValueError("APK archive integrity check failed")
                     manifest = AXMLPrinter(apk_archive.read("AndroidManifest.xml")).get_xml_obj()
 
                 manifest_version = str(
