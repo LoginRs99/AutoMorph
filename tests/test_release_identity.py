@@ -105,7 +105,8 @@ class TestReleaseIdentity(unittest.TestCase):
                 self.assertFalse(token.startswith("."))
                 self.assertFalse(token.endswith("."))
                 self.assertFalse(token.lower().endswith(".lock"))
-                self.assertIsNone(__import__("re").search(r"[~^:?*\\[\\]]", token))
+                forbidden = ("~", "^", ":", "?", "*", "[", "]", "\\\\")
+                self.assertTrue(all(char not in token for char in forbidden))
 
 
 if __name__ == "__main__":
