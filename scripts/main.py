@@ -90,6 +90,28 @@ def main(project_root: Path, conf: dict) -> None:
                 manager.main(patched, morphe.repo_details, morphe.detailed_patch_list, base_url, morphe.morphe_location, state_dir, architecture, morphe.enabled_patches_per_app)
             
             manager.clean(max_original_packages, max_patched_packages, state_dir, original_dir, patched_dir, patched_json)
+
+            recovered_patched = manager.recover_unregistered_patched_builds(
+                patched_dir=patched_dir,
+                patched_json=patched_json,
+                detailed_app_list=morphe.detailed_patch_list,
+                arch=architecture,
+            )
+            if recovered_patched:
+                logger.info(
+                    f"[*] Recovering {len(recovered_patched)} active app(s) from existing patched APKs."
+                )
+                manager.main(
+                    recovered_patched,
+                    morphe.repo_details,
+                    morphe.detailed_patch_list,
+                    base_url,
+                    morphe.morphe_location,
+                    state_dir,
+                    architecture,
+                    morphe.enabled_patches_per_app,
+                )
+
             manager.build_all_jsons(state_dir, patched_json, base_url)
             github_release.main(patched, state_dir, patched_json, project_root, patch_failures=patch_failures)
 
