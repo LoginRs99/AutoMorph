@@ -963,45 +963,43 @@ def _upsert_release_and_upload(
     content_type: str,
 ) -> tuple[int, str]:
     """
-    Gets or creates a GitHub Release by `tag`, deletes any existing asset matching
-    `asset_name`, and streams `asset_path` to the release.
-    Returns `(release_id, release_url)`.
+    Creates or updates a GitHub Release and replaces its APK asset safely.
+
+    The new APK is uploaded under a temporary name and only promoted after the
+    upload succeeds. An existing asset is renamed as a backup before promotion
+    and restored if promotion fails, preventing a failed upload from deleting
+    the last working download.
     """
     owner, repo_name = repo.split("/", 1)
     headers = _github_headers(token)
-
     tag_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/tags/{quote(tag, safe='')}"
     resp = requests.get(tag_url, headers=headers, timeout=REQUEST_TIMEOUT)
 
+    existing_asset = None
     if resp.status_code == 200:
         release_data = resp.json()
         release_id = release_data["id"]
         release_url = release_data.get("html_url", "")
-        for asset in release_data.get("assets", []):
-            if asset.get("name") == asset_name:
-                del_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/assets/{asset['id']}"
-                del_resp = requests.delete(del_url, headers=headers, timeout=REQUEST_TIMEOUT)
-                if del_resp.status_code not in (200, 204, 404):
-                    del_resp.raise_for_status()
+        existing_asset = next(
+            (asset for asset in release_data.get("assets", []) if asset.get("name") == asset_name),
+            None,
+        )
         patch_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/{release_id}"
-        patch_payload = {
-            "name": title,
-            "body": body,
-            "draft": False,
-            "prerelease": False,
-        }
-        patch_resp = requests.patch(patch_url, headers=headers, json=patch_payload, timeout=REQUEST_TIMEOUT)
+        patch_resp = requests.patch(
+            patch_url,
+            headers=headers,
+            json={"name": title, "body": body, "draft": False, "prerelease": False},
+            timeout=REQUEST_TIMEOUT,
+        )
         patch_resp.raise_for_status()
     elif resp.status_code == 404:
         create_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases"
-        payload = {
-            "tag_name": tag,
-            "name": title,
-            "body": body,
-            "draft": False,
-            "prerelease": False,
-        }
-        create_resp = requests.post(create_url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
+        create_resp = requests.post(
+            create_url,
+            headers=headers,
+            json={"tag_name": tag, "name": title, "body": body, "draft": False, "prerelease": False},
+            timeout=REQUEST_TIMEOUT,
+        )
         create_resp.raise_for_status()
         release_data = create_resp.json()
         release_id = release_data["id"]
@@ -1010,11 +1008,14 @@ def _upsert_release_and_upload(
         resp.raise_for_status()
         raise RuntimeError(f"Unexpected status {resp.status_code} querying tag {tag}")
 
+    asset_base = f"{GITHUB_API_BASE}/repos/{owner}/{repo_name}/releases/assets"
+    upload_name = f".{asset_name}.uploading-{uuid.uuid4().hex}"
     upload_url = (
         f"{GITHUB_UPLOADS_BASE}/repos/{owner}/{repo_name}"
-        f"/releases/{release_id}/assets?name={quote(asset_name, safe='')}"
+        f"/releases/{release_id}/assets?name={quote(upload_name, safe='')}"
     )
     upload_headers = _github_headers(token, content_type=content_type)
+
     with asset_path.open("rb") as asset_stream:
         up_resp = requests.post(
             upload_url,
@@ -1022,7 +1023,63 @@ def _upsert_release_and_upload(
             data=asset_stream,
             timeout=UPLOAD_TIMEOUT,
         )
-        up_resp.raise_for_status()
+    up_resp.raise_for_status()
+    uploaded_id = up_resp.json().get("id")
+    if not uploaded_id:
+        raise RuntimeError("GitHub accepted the temporary APK upload but returned no asset ID.")
+
+    backup_name = None
+    if existing_asset and existing_asset.get("id"):
+        backup_name = f".{asset_name}.previous-{uuid.uuid4().hex}"
+        rename_old = requests.patch(
+            f"{asset_base}/{existing_asset['id']}",
+            headers=headers,
+            json={"name": backup_name},
+            timeout=REQUEST_TIMEOUT,
+        )
+        try:
+            rename_old.raise_for_status()
+        except Exception:
+            requests.delete(f"{asset_base}/{uploaded_id}", headers=headers, timeout=REQUEST_TIMEOUT)
+            raise
+
+    try:
+        promote = requests.patch(
+            f"{asset_base}/{uploaded_id}",
+            headers=headers,
+            json={"name": asset_name},
+            timeout=REQUEST_TIMEOUT,
+        )
+        promote.raise_for_status()
+    except Exception:
+        if existing_asset and backup_name:
+            restore = requests.patch(
+                f"{asset_base}/{existing_asset['id']}",
+                headers=headers,
+                json={"name": asset_name},
+                timeout=REQUEST_TIMEOUT,
+            )
+            try:
+                restore.raise_for_status()
+            except Exception as restore_error:
+                logger.error(
+                    f"[!] Failed to restore previous asset name for {asset_name}; "
+                    f"backup remains available as {backup_name}: {restore_error}"
+                )
+        requests.delete(f"{asset_base}/{uploaded_id}", headers=headers, timeout=REQUEST_TIMEOUT)
+        raise
+
+    if existing_asset and existing_asset.get("id"):
+        delete_old = requests.delete(
+            f"{asset_base}/{existing_asset['id']}",
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+        if delete_old.status_code not in (200, 204, 404):
+            logger.warning(
+                f"[!] New APK was published, but previous backup asset {backup_name} "
+                f"could not be deleted: HTTP {delete_old.status_code}"
+            )
 
     return release_id, release_url
 
