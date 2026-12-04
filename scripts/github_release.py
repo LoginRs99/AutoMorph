@@ -1480,7 +1480,7 @@ def _refresh_existing_release_obtainium_link(
         if not release_id or not body:
             return False
 
-        link_pattern = re.compile(r"(\\[📲 Add to Obtainium\\]\\()[^)]+(\\))")
+        link_pattern = re.compile(r"(\[📲 Add to Obtainium\]\()[^)]+(\))")
         updated_body, replacements = link_pattern.subn(
             lambda match: f"{match.group(1)}{obtainium_deeplink}{match.group(2)}",
             body,
