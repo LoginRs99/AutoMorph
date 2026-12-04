@@ -84,6 +84,29 @@ class TestReleaseIdentity(unittest.TestCase):
         )
         self.assertEqual(obtainium_entry["latestVersion"], version)
 
+    def test_normalized_version_tag_collisions_get_stable_suffixes(self) -> None:
+        package = "ginlemon.flowerfree"
+        version = "6.6 build 029"
+        state = {
+            package: {
+                "6.6-build-029": {
+                    "slug": "smart-launcher",
+                    "tag": "smart-launcher-v6.6-build-029",
+                }
+            }
+        }
+        token = github_release._resolve_release_version_token(
+            package, version, "smart-launcher", state
+        )
+        self.assertTrue(token.startswith("6.6-build-029-"))
+        self.assertNotEqual(f"smart-launcher-v{token}", state[package]["6.6-build-029"]["tag"])
+        self.assertEqual(
+            token,
+            github_release._resolve_release_version_token(
+                package, version, "smart-launcher", state
+            ),
+        )
+
     def test_release_version_tokens_are_git_ref_safe(self) -> None:
         cases = {
             "6.6 build 029": "6.6-build-029",
