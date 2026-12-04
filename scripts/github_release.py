@@ -333,10 +333,12 @@ def _get_active_packages(project_root: Path) -> set[str] | None:
     try:
         data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
-            return None
+            logger.warning(f"[!] Invalid app config in {config_path}; refusing to publish unverified package set.")
+            return set()
         packages = data.get("packages") or []
         if not isinstance(packages, list):
-            return None
+            logger.warning(f"[!] Invalid packages list in {config_path}; refusing to publish unverified package set.")
+            return set()
         active: set[str] = set()
         for pkg in packages:
             if isinstance(pkg, dict):
@@ -345,8 +347,8 @@ def _get_active_packages(project_root: Path) -> set[str] | None:
                     active.add(name)
         return active
     except Exception as e:
-        logger.warning(f"[!] Failed to read active packages from {config_path}: {e}")
-        return None
+        logger.warning(f"[!] Failed to read active packages from {config_path}; refusing to publish unverified package set: {e}")
+        return set()
 
 
 def _get_excluded_packages() -> set[str]:
