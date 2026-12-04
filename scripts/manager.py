@@ -1,5 +1,6 @@
 from pathlib import Path
 from urllib.parse import urlparse
+from datetime import datetime
 import time
 import logging
 import json
@@ -35,7 +36,7 @@ class Patched:
         patch_aliases = {}
         target_shas = {}
 
-        bundles = read_json(details['options'])
+        bundles = read_json(details['options']) if details.get('options') else []
         results = read_json(details['results_dest'])
 
         if results:
@@ -404,6 +405,120 @@ def main(patched: dict, repo_details: dict, detailed_patch_list, base_url: str, 
         p.make_patched_data(package_name, details)
 
     write_json(p.patched_data, patched_json)
+
+
+def recover_unregistered_patched_builds(
+    patched_dir: Path,
+    patched_json: Path,
+    detailed_app_list: dict,
+    arch: str,
+) -> dict:
+    """
+    Reconstructs registry metadata for the newest valid on-disk patched APK
+    per active app when its version is missing from patched.json.
+
+    Recovery is deliberately conservative: the app must still be configured,
+    the expected APK and adjacent Morphe result.json must exist, the result
+    must contain an appliedPatches collection, and the APK must have a
+    readable Android manifest with a version code. Existing registry entries
+    are never overwritten.
+    """
+    patched_results = read_json(patched_json) or {}
+    if not isinstance(patched_results, dict):
+        logger.warning(f"[!] Cannot recover patched builds: invalid registry at {patched_json}")
+        return {}
+
+    recovered = {}
+    android_ns = "{http://schemas.android.com/apk/res/android}"
+
+    for package_name, app_details in (detailed_app_list or {}).items():
+        package_dir = patched_dir / package_name
+        if not package_dir.is_dir():
+            continue
+
+        registered_versions = patched_results.get(package_name, {})
+        if not isinstance(registered_versions, dict):
+            registered_versions = {}
+
+        candidates = []
+        for version_dir in package_dir.iterdir():
+            if not version_dir.is_dir():
+                continue
+
+            apk_path = version_dir / f"{package_name}_{version_dir.name}_patched.apk"
+            result_path = version_dir / "result.json"
+            if not apk_path.is_file() or not result_path.is_file():
+                continue
+
+            result_data = read_json(result_path)
+            if not isinstance(result_data, dict) or not isinstance(
+                result_data.get("appliedPatches"), (list, dict)
+            ):
+                logger.warning(
+                    f"[!] Cannot recover {package_name} v{version_dir.name}: "
+                    "missing valid Morphe appliedPatches metadata"
+                )
+                continue
+
+            try:
+                with ZipFile(apk_path, "r") as apk_archive:
+                    if "AndroidManifest.xml" not in apk_archive.namelist():
+                        raise ValueError("AndroidManifest.xml is missing")
+                    manifest = AXMLPrinter(apk_archive.read("AndroidManifest.xml")).get_xml_obj()
+
+                manifest_version = str(
+                    manifest.attrib.get(android_ns + "versionName") or version_dir.name
+                ).strip()
+                raw_version_code = manifest.attrib.get(android_ns + "versionCode")
+                version_code = int(raw_version_code) if raw_version_code is not None else None
+                if not manifest_version or version_code is None or version_code < 0:
+                    raise ValueError("Android manifest has no valid version name/version code")
+            except Exception as exc:
+                logger.warning(
+                    f"[!] Cannot recover {package_name} v{version_dir.name}: "
+                    f"APK manifest could not be validated ({exc})"
+                )
+                continue
+
+            if manifest_version in registered_versions or version_dir.name in registered_versions:
+                continue
+
+            apk_stat = apk_path.stat()
+            built_at = datetime.fromtimestamp(apk_stat.st_mtime)
+            repos = app_details.get("repos", []) if isinstance(app_details, dict) else []
+            detail = {
+                "version_name": version_dir.name,
+                "repos": list(repos or []),
+                "strat": None,
+                "attempt": 0,
+                "options": None,
+                "output_dest": apk_path,
+                "results_dest": result_path,
+                "package": {
+                    package_name: {
+                        version_dir.name: {
+                            "version_code": version_code,
+                            "arch": arch,
+                        }
+                    }
+                },
+                "time": {
+                    "time": built_at.strftime("%Y-%m-%d %H:%M:%S"),
+                    "time_ms": int(apk_stat.st_mtime * 1000),
+                },
+            }
+            candidates.append((apk_stat.st_mtime, detail))
+
+        if candidates:
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            recovered[package_name] = candidates[0][1]
+            logger.info(
+                f"[*] Found unregistered patched APK for {package_name} "
+                f"v{candidates[0][1]['version_name']}; it will be added to patched.json."
+            )
+
+    return recovered
+
 
 def clean(max_original_packages: int, max_patched_packages:int, state_dir: Path, original_dir: Path, patched_dir: Path, patched_json: Path) -> None:
     if migrate_patched_json and patched_json.is_file():
