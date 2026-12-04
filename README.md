@@ -64,6 +64,17 @@ The Dockerfile pins Morphe Desktop **2.6.2** and verifies the downloaded JAR aga
 > [!NOTE]
 > Docker Hub login is automatically skipped when `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets are unset. Ensure your GHCR package visibility is **Public** (or linked to the repo) so Portainer/Docker can pull it.
 
+### Software Versioning
+
+The container image and the patched Android apps have separate version streams:
+
+- **Stable AutoMorph releases:** create a Git tag such as `v1.2.3`. The workflow publishes `ghcr.io/loginrs99/automorph:1.2.3`.
+- **Pre-releases:** use SemVer suffixes such as `v1.2.3-rc.1`, `v1.2.3-beta.1`, or `v1.2.3-dev.1`; these are treated as development builds.
+- **Moving branches:** pushes to `main` publish `:latest`; pushes to `dev` publish `:dev`. Commit-SHA tags are also produced for traceability.
+- **Android APK releases:** continue using the upstream app's real version name in the app-specific GitHub Release tag and APK metadata. Do not substitute the AutoMorph container version for the Android app version.
+
+Use immutable version tags for reproducible deployments; use `:latest` or `:dev` only when you intentionally want a moving channel.
+
 ### 3. Deploy with Portainer or Docker Compose
 
 Both deployment methods use the same [`default_compose.yaml`](default_compose.yaml), so the stack definitions cannot drift apart.
