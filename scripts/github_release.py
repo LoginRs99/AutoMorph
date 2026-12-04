@@ -130,6 +130,47 @@ def _normalize_release_version(version_name: str) -> str:
         token = token[:89].rstrip(".-") + "-" + suffix
     return token
 
+def _resolve_release_version_token(
+    package_name: str,
+    version_name: str,
+    slug: str,
+    release_state: dict[str, Any],
+) -> str:
+    """
+    Keeps normalized release tags unique within an app's recorded release
+    history. A readable token is retained unless another version already
+    owns that tag, in which case a deterministic hash suffix disambiguates it.
+    """
+    token = _normalize_release_version(version_name)
+    package_releases = release_state.get(package_name, {})
+    if not isinstance(package_releases, dict):
+        return token
+
+    candidate_tag = f"{slug}-v{token}"
+    occupied_tags = set()
+    for other_version, entry in package_releases.items():
+        if str(other_version) == str(version_name) or not isinstance(entry, dict):
+            continue
+        other_slug = str(entry.get("slug") or slug)
+        other_tag = entry.get("tag") or (
+            f"{other_slug}-v{_normalize_release_version(str(other_version))}"
+        )
+        occupied_tags.add(other_tag)
+
+    if candidate_tag not in occupied_tags:
+        return token
+
+    digest = hashlib.sha256(str(version_name).encode("utf-8")).hexdigest()
+    for length in (8, 12, 16, 24, 32, 48, 64):
+        disambiguated = f"{token}-{digest[:length]}"
+        if f"{slug}-v{disambiguated}" not in occupied_tags:
+            return disambiguated
+
+    raise ValueError(
+        f"Unable to generate a unique GitHub release tag for {package_name} v{version_name}"
+    )
+
+
 
 KNOWN_APP_NAMES: dict[str, str] = {
     "com.zhiliaoapp.musically": "TikTok",
@@ -1262,7 +1303,7 @@ def publish_package(
     applied_patches = _extract_applied_patches(version_entry)
     diff_info = _compute_release_diff(package_name, version_name, applied_patches, prev_entry)
 
-    safe_version = _normalize_release_version(version_name)
+    safe_version = _resolve_release_version_token(package_name, version_name, resolved_slug, release_state)
     tag = f"{resolved_slug}-v{safe_version}"
     asset_name = f"{resolved_slug}-{safe_version}-{arch}-morphe.apk"
     title = f"{clean_name} v{version_name} ({arch})"
