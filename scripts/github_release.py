@@ -24,6 +24,7 @@ import subprocess
 from typing import Any
 from urllib.parse import quote
 import zipfile
+import uuid
 
 from dotenv import load_dotenv
 import requests
@@ -62,9 +63,18 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _write_json(data: dict[str, Any], path: Path) -> None:
-    """Writes a dict as formatted UTF-8 JSON, creating parent directories if needed."""
+    """Atomically writes formatted UTF-8 JSON to avoid corrupting state on interruption."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="\\n") as stream:
+            json.dump(data, stream, indent=2)
+            stream.write("\\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def _parse_bool_env(name: str, default: bool = False) -> bool:
@@ -1137,17 +1147,18 @@ def publish_package(
     new_cert_sha256 = _extract_apk_cert_sha256(apk_path)
     prev_cert_sha256 = prev_entry.get("cert_sha256") if prev_entry else None
 
-    if (
-        new_cert_sha256
-        and prev_cert_sha256
-        and new_cert_sha256 != prev_cert_sha256
-        and not allow_cert_change
-    ):
+    cert_problem = None
+    if prev_cert_sha256 and not new_cert_sha256:
+        cert_problem = "Could not extract the new APK signing certificate"
+    elif new_cert_sha256 and prev_cert_sha256 and new_cert_sha256 != prev_cert_sha256:
+        cert_problem = "APK signing certificate changed"
+
+    if cert_problem and not allow_cert_change:
         logger.error(
-            f"[✗] Signing certificate mismatch for {package_name} v{version_name}! "
+            f"[✗] {cert_problem} for {package_name} v{version_name}! "
             f"Previous: {prev_cert_sha256}, New: {new_cert_sha256}. "
-            "Upload aborted to prevent INSTALL_FAILED_UPDATE_INCOMPATIBLE. "
-            "Set ALLOW_CERT_CHANGE=true in .env to override once if intentional."
+            "Upload aborted because update compatibility cannot be verified. "
+            "Set ALLOW_CERT_CHANGE=true only when an intentional signing-key change is confirmed."
         )
         if cert_mismatches is not None:
             cert_mismatches.append({
@@ -1156,6 +1167,7 @@ def publish_package(
                 "version_name": version_name,
                 "old_cert": prev_cert_sha256,
                 "new_cert": new_cert_sha256,
+                "reason": cert_problem,
             })
         return False
 
@@ -2067,7 +2079,6 @@ def main(
 
         keep = _parse_keep_env(default=1)
         force = _parse_bool_env("FORCE_GITHUB_RELEASE", default=False)
-        sync_all = _parse_bool_env("GITHUB_RELEASE_SYNC_ALL", default=False)
         allow_cert_change = _parse_bool_env("ALLOW_CERT_CHANGE", default=False)
 
         patched_results = _read_json(patched_json)
@@ -2081,11 +2092,15 @@ def main(
             return {}
 
         slugs = _resolve_app_slugs(patched_results, project_root=project_root, state_dir=state_dir)
+        active_packages = _get_active_packages(project_root)
         targets: list[tuple[str, str]] = []
         seen: set[tuple[str, str]] = set()
         active_versions: dict[str, str] = {}
 
         for package_name, details in (patched or {}).items():
+            if active_packages is not None and package_name not in active_packages:
+                logger.info(f"[i] Skipping {package_name}: app is no longer configured/active.")
+                continue
             ver = details.get("version_name") if isinstance(details, dict) else None
             if not ver and package_name in patched_results:
                 ver = _select_active_version_entry(
@@ -2106,6 +2121,10 @@ def main(
         # Evaluate every package in patched.json so all packages are counted and
         # logged, even when patched from the current run is empty.
         for package_name, versions in patched_results.items():
+            if active_packages is not None and package_name not in active_packages:
+                logger.info(f"[i] Skipping {package_name}: app is no longer configured/active.")
+                skipped_count += 1
+                continue
             if not isinstance(versions, dict) or not versions:
                 checked_count += 1
                 skipped_count += 1
