@@ -119,7 +119,7 @@ def _normalize_release_version(version_name: str) -> str:
     raw = str(version_name or "").strip()
     token = re.sub(r"[^A-Za-z0-9._-]+", "-", raw)
     token = re.sub(r"-+", "-", token)
-    token = re.sub(r"\\.{2,}", ".", token)
+    token = re.sub(r"\.{2,}", ".", token)
     token = token.strip(".-")
     if token.lower().endswith(".lock"):
         token = token[:-5] + "-lock"
