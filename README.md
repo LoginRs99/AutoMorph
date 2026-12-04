@@ -56,6 +56,8 @@ flowchart LR
 
 ### 2. Build & Publish the Fork Image (GHCR)
 
+The Dockerfile pins Morphe Desktop **2.6.2** and verifies the downloaded JAR against its SHA-256 checksum. The image includes Java 21, as required by Morphe. Keep the `tools/morphe-data` persistent mount: it contains the signing keystore and cached Morphe data. Do not delete it during upgrades, or APK signing identity may change.
+
 1. Enable **GitHub Actions** on your forked `AutoMorph` repository.
 2. Push to `main` (or run [`.github/workflows/docker-publish.yaml`](.github/workflows/docker-publish.yaml) manually) to publish `ghcr.io/loginrs99/automorph:latest` (replace `loginrs99` with your username if using your own fork).
 
@@ -104,7 +106,7 @@ docker compose -f default_compose.yaml up -d
 
 - **Obtainium-compatible release naming:** App tags use `<app-slug>-v<upstream-version>` and APK assets use `<app-slug>-<upstream-version>-<architecture>-morphe.apk`. The export filters releases and APK assets by app slug, enables automatic architecture filtering, and keeps normal version detection enabled. This preserves the APK's real Android version rather than inventing a version string that does not match the installed package.
 
-- **Signing Certificate Fingerprint Guard:** Parses the APK Signature Scheme v2/v3 block (`APK Sig Block 42`) and hashes the X.509 DER certificate before uploading. Mismatches abort the upload to prevent `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (override once with `ALLOW_CERT_CHANGE=true`).
+- **Signing Certificate Fingerprint Guard:** Parses the APK Signature Scheme v2/v3 block (`APK Sig Block 42`) and hashes the X.509 DER certificate before uploading. Mismatches abort the upload to prevent `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (temporarily set `ALLOW_CERT_CHANGE=true` only after confirming an intentional key rotation, then set it back to `false`).
 - **"What Changed" Release Diffs & Live Builds Dashboard:** Same-version rebuilds update the release notes (`PATCH`) with version transitions and `+ / -` patch diffs. `publish_repo_readme` maintains a scannable builds table + expandable `<details>` cards in `automorph-builds/README.md`, alongside rolling `CHANGELOG.md` and `catalog.json`.
 - **Apprise Notifications & Failure Alerts:** `APPRISE_URL` sends detailed alerts for single-app releases and compact multi-app digests when multiple apps release together, plus failure/cert-mismatch alerts (`APPRISE_NOTIFY_ON_FAILURE=true`).
 - **Automated Upstream Sync:** [`.github/workflows/upstream-sync.yaml`](.github/workflows/upstream-sync.yaml) runs weekly (and via `workflow_dispatch`) to merge `holjab/AutoMorph` (`main`) into a `sync/upstream-main` PR.
@@ -114,10 +116,17 @@ docker compose -f default_compose.yaml up -d
 ## Reference & Upstream Documentation
 
 <details>
-<summary><strong>Environment Variables Reference (All 25 Variables)</strong></summary>
+<summary><strong>Environment Variables Reference</strong></summary>
 
 | Variable | Default | Description | Example |
 | --- | --- | --- | --- |
+| `AUTOMORPH_IMAGE` | `ghcr.io/loginrs99/automorph:latest` | Container image to deploy | `ghcr.io/loginrs99/automorph:latest` |
+| `AUTOMORPH_BIND_IP` | `0.0.0.0` | Host IP to bind the Web UI port | `192.168.1.20` |
+| `AUTOMORPH_PORT` | `8080` | Host port for the Web UI | `8080` |
+| `AUTOMORPH_APPS_DIR` | `./apps` | Persistent APK storage directory | `/opt/automorph/apps` |
+| `AUTOMORPH_MORPHE_DATA_DIR` | `./tools/morphe-data` | Morphe cache and signing keystore | `/opt/automorph/tools/morphe-data` |
+| `AUTOMORPH_DATA_DIR` | `./tools/automorph-data` | AutoMorph config and state directory | `/opt/automorph/tools/automorph-data` |
+| `TZ` | `Etc/UTC` | Container timezone | `Europe/Budapest` |
 | `GITHUB_RELEASE_REPO` | *(empty / disabled)* | Target `owner/repo` for APK releases | `LoginRs99/automorph-builds` |
 | `GITHUB_RELEASE_TOKEN` | *(falls back to `GITHUB_TOKEN`)* | Fine-grained PAT (`Contents: Read and write`) | `github_pat_...` |
 | `GITHUB_RELEASE_KEEP` | `1` | Max releases kept per package (`<= 0` disables pruning) | `1` |
