@@ -336,14 +336,14 @@ def _get_active_packages(project_root: Path) -> set[str] | None:
         if not isinstance(data, dict):
             logger.warning(f"[!] Invalid app config in {config_path}; refusing to publish unverified package set.")
             return set()
-        packages = data.get("packages") or []
+        packages = data.get("packages") or data.get("apps") or []
         if not isinstance(packages, list):
             logger.warning(f"[!] Invalid packages list in {config_path}; refusing to publish unverified package set.")
             return set()
         active: set[str] = set()
         for pkg in packages:
             if isinstance(pkg, dict):
-                name = str(pkg.get("package_name") or "").strip()
+                name = str(pkg.get("package_name") or pkg.get("package") or "").strip()
                 if name:
                     active.add(name)
         return active
