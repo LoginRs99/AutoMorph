@@ -2121,7 +2121,7 @@ def publish_repo_catalog(
 
 def _markdown_escape(value: Any) -> str:
     """Escapes text values before inserting them into Markdown notifications."""
-    special = set("\\*_{}[]()#+.!|>~-")
+    special = set("\\*_{}[]()#|>~")
     special.add(chr(96))
     return "".join(("\\" + char) if char in special else char for char in str(value or ""))
 
