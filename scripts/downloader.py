@@ -437,8 +437,9 @@ class Downloader:
                         detected_version = APK(apk_bytes, raw=True).version_name
 
                         normalised_detected_version = self.normalise_version_name(detected_version)
+                        normalised_target_version = self.normalise_version_name(version_name)
                         
-                        if detected_version == version_name or normalised_detected_version == version_name:
+                        if detected_version == version_name or (normalised_detected_version and normalised_detected_version == normalised_target_version):
                             logger.info(f" ├── Base APK matches target version ({version_name})")
                             version_code = APK(apk_bytes, raw=True).version_code
                             return True, version_code
@@ -484,8 +485,9 @@ class Downloader:
         detected_version = APK(package).version_name
 
         normalise_detected_version = self.normalise_version_name(detected_version)
+        normalise_target_version = self.normalise_version_name(target_version)
 
-        if detected_version == target_version or normalise_detected_version == target_version:
+        if detected_version == target_version or (normalise_detected_version and normalise_detected_version == normalise_target_version):
             logger.info(f" ├── [✓] Base APK matches target version ({target_version})")
             version_code = APK(package).version_code
             return True, version_code
@@ -538,6 +540,10 @@ class Downloader:
         if not version:
             return ""
         version = re.sub(r"^[vV]", "", version.strip())
+        m_build = re.match(r"^(\d+(?:[.-]\d+)*)\s+build\s+(\d+)", version, re.IGNORECASE)
+        if m_build:
+            core = m_build.group(1).replace("-", ".").rstrip(".")
+            return f"{core}.{m_build.group(2)}"
         match = re.match(r"^(\d+(?:[.-]\d+)+)", version)
         if match:
             core = match.group(1)

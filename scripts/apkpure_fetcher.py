@@ -188,6 +188,10 @@ def normalise_version(version: str) -> str:
     version = str(version).strip()
     version = re.sub(r"^[><=~!]+", "", version).strip()
     version = re.sub(r"^[vV]+", "", version).strip()
+    m_build = re.match(r"^(\d+(?:[.-]\d+)*)\s+build\s+(\d+)", version, re.IGNORECASE)
+    if m_build:
+        core = m_build.group(1).replace("-", ".").rstrip(".")
+        return f"{core}.{m_build.group(2)}"
     m = re.match(r"^(\d+(?:[.-]\d+)*)", version)
     if m:
         core = m.group(1)
@@ -232,9 +236,12 @@ def is_version_compatible(candidate_ver: str, op: str, target_tuple: tuple[int, 
     """Check if candidate_ver satisfies the operator and target version constraint."""
     if op in ("latest", "any"):
         return True
-    m_cand = re.search(r"(\d+(?:\.\d+)+)", candidate_ver)
-    c_ver_str = m_cand.group(1) if m_cand else candidate_ver
-    c_clean = normalise_version(c_ver_str)
+    cand_stripped = str(candidate_ver or "").strip()
+    if re.match(r"^[vV]?\d", cand_stripped):
+        c_clean = normalise_version(cand_stripped)
+    else:
+        m_cand = re.search(r"(\d+(?:\.\d+)*(?:\s+build\s+\d+)?)", cand_stripped, re.IGNORECASE)
+        c_clean = normalise_version(m_cand.group(1) if m_cand else cand_stripped)
     t_clean = normalise_version(target_str)
     if c_clean and c_clean == t_clean:
         return True

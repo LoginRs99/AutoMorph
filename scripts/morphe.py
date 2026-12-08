@@ -674,7 +674,7 @@ class Morphe:
             self.check_aliase_clash(package_name, target_version, enabled_patches_per_app_versions[package_name], options_to_use)
             logger.debug("run == 1")
         if run == 2:
-            target_tuple = tuple(int(x) for x in target_version.split("."))
+            target_tuple = tuple(int(x) for x in re.findall(r"\d+", target_version))
             repo_per_version = self.check_repo_per_version(enabled_patches_per_app_versions[package_name])
             logger.debug(f"Check options to use, repo per version: {repo_per_version}")
             if latest:
