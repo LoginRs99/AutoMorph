@@ -510,7 +510,8 @@ class TestGitHubRelease(unittest.TestCase):
         self.assertEqual(calls[0].kwargs["notify_type"], "success")
         self.assertIn("## GitHub releases published", calls[0].kwargs["body"])
         self.assertIn("**Published:** 1 app(s)", calls[0].kwargs["body"])
-        self.assertIn("[Open GitHub release for TikTok]", calls[0].kwargs["body"])
+        self.assertIn("[Open GitHub release for TikTok](<https://github.com/user/builds/releases/tag/tiktok-v44.6.3>)", calls[0].kwargs["body"])
+        self.assertIn("[Open user/builds](<https://github.com/user/builds>)", calls[0].kwargs["body"])
         self.assertIn("version 44.6.3", calls[0].kwargs["body"])
 
         self.assertEqual(calls[1].kwargs["title"], "AutoMorph: 2 GitHub releases published")

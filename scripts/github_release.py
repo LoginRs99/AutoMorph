@@ -2181,7 +2181,7 @@ def send_apprise_notification(published_items: list[dict[str, Any]], repo: str) 
         "## GitHub releases published",
         "",
         f"**Published:** {len(published_items)} app(s)",
-        f"**Build repository:** [Open {repo}]({repo_url})",
+        f"**Build repository:** [Open {repo}](<{repo_url}>)",
         "",
         "### Published apps",
     ]
@@ -2197,7 +2197,7 @@ def send_apprise_notification(published_items: list[dict[str, Any]], repo: str) 
         release_lines.extend([
             f"{index}. **{clean_name}** — version {version_name}",
             f"   - Changes: {compact_diff}",
-            f"   - [Open GitHub release for {clean_name}]({release_url})",
+            f"   - [Open GitHub release for {clean_name}](<{release_url}>)",
         ])
 
     title = (
@@ -2232,7 +2232,7 @@ def send_apprise_failure_notification(
         "",
         f"**Build failures:** {len(failures)}",
         f"**Signing certificate alerts:** {len(cert_mismatches)}",
-        f"**Build repository:** [Open {repo}]({repo_url})",
+        f"**Build repository:** [Open {repo}](<{repo_url}>)",
     ]
 
     if failures:
