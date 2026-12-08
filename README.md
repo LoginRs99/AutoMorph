@@ -151,6 +151,7 @@ docker compose -f default_compose.yaml up -d
 | `ALLOW_CERT_CHANGE` | `false` | Allow upload if APK signing certificate SHA-256 changed | `false` |
 | `APPRISE_URL` | *(empty / disabled)* | Space/comma-separated Apprise notification URL(s) | `ntfy://topic discord://id/tok` |
 | `APPRISE_NOTIFY_ON_FAILURE` | `true` | Send Apprise alert on build failures or cert mismatches | `true` |
+| `APPRISE_NOTIFY_ON_SKIP` | `false` | Send Apprise digest even when 0 apps published and 0 failed | `false` |
 | `GITHUB_TOKEN` | *(empty)* | Optional PAT for upstream patch repo queries / fallback | `ghp_...` |
 | `GOOPDL_ACCOUNT_EMAIL` | *(empty)* | Disposable Google account email for Play Store downloads | `burner@gmail.com` |
 | `GOOPDL_AAS_TOKEN` | *(empty)* | AAS token for `goopdl` Play Store authentication | `aas_et/...` |
