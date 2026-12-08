@@ -2121,7 +2121,9 @@ def publish_repo_catalog(
 
 def _markdown_escape(value: Any) -> str:
     """Escapes text values before inserting them into Markdown notifications."""
-    return re.sub(r"([\\\\`*_{}\\[\\]()#+.!|>~])", r"\\\\\\1", str(value or ""))
+    special = set("\\*_{}[]()#+.!|>~-")
+    special.add(chr(96))
+    return "".join(("\\" + char) if char in special else char for char in str(value or ""))
 
 
 def _dispatch_apprise(title: str, body: str, notify_type: str = "info") -> None:
@@ -2134,7 +2136,7 @@ def _dispatch_apprise(title: str, body: str, notify_type: str = "info") -> None:
         logger.warning("[!] APPRISE_URL is set, but 'apprise' is not installed. Skipping notification.")
         return
 
-    urls = [u.strip() for u in re.split(r"[\\s,]+", apprise_url) if u.strip()]
+    urls = [u.strip() for u in re.split(r"[\s,]+", apprise_url) if u.strip()]
     if not urls:
         return
 
@@ -2202,7 +2204,7 @@ def send_apprise_notification(published_items: list[dict[str, Any]], repo: str) 
         f"AutoMorph: {len(published_items)} GitHub release"
         f"{'s' if len(published_items) != 1 else ''} published"
     )
-    _dispatch_apprise(title=title, body="\\n".join(release_lines), notify_type="success")
+    _dispatch_apprise(title=title, body="\n".join(release_lines), notify_type="success")
 
 
 def send_apprise_failure_notification(
@@ -2274,7 +2276,7 @@ def send_apprise_failure_notification(
 
     issue_count = len(failures) + len(cert_mismatches)
     title = f"AutoMorph: {issue_count} build issue{'s' if issue_count != 1 else ''}"
-    _dispatch_apprise(title=title, body="\\n".join(body_lines), notify_type="failure")
+    _dispatch_apprise(title=title, body="\n".join(body_lines), notify_type="failure")
 
 
 
