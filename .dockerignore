@@ -40,6 +40,7 @@ oracle-cloud-init.yaml
 example.env
 setup.txt
 default_compose.yaml
+compose.dev.yaml
 TODO.md
 
 # Whitelist

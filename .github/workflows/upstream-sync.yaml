@@ -1,13 +1,16 @@
-name: Sync Upstream AutoMorph
+name: Sync Upstream AutoMorph (Manual)
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 6 * * 1'
 
 permissions:
   contents: write
   pull-requests: write
+
+# Prevent two manual syncs from racing on the shared sync branch.
+concurrency:
+  group: upstream-main-sync
+  cancel-in-progress: false
 
 jobs:
   sync-upstream:
@@ -37,7 +40,7 @@ jobs:
         run: |
           git checkout -B sync/upstream-main
           if ! git merge upstream/main --no-edit; then
-            echo "::error::Merge conflicts detected while merging upstream/main. Please resolve manually."
+            echo "::error::Merge conflicts detected while merging upstream/main. Resolve the listed files manually; no fork branch was pushed."
             git merge --abort || true
             exit 1
           fi
@@ -49,5 +52,5 @@ jobs:
               --base main \
               --head sync/upstream-main \
               --title "chore: sync upstream holjab/AutoMorph" \
-              --body "Automated weekly/manual sync with \`holjab/AutoMorph\` (\`main\`). Review changes and merge when CI passes."
+              --body "Manually triggered sync with `holjab/AutoMorph` (`main`). Review changes and merge after CI passes."
           fi
