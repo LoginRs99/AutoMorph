@@ -1096,7 +1096,7 @@ class TestGitHubRelease(unittest.TestCase):
         cat = json.loads(uploaded_files["catalog.json"])
         self.assertTrue(any(a["patched_package"] == "com.lg.android.piko" for a in cat["apps"]))
         mock_apobj.notify.assert_called_once()
-        self.assertEqual(mock_apobj.notify.call_args.kwargs["title"], "AutoMorph: 4 apps released")
+        self.assertEqual(mock_apobj.notify.call_args.kwargs["title"], "AutoMorph: 4 GitHub releases published")
 
     def test_17_goopdl_clears_stale_split_dir(self) -> None:
         fake_pyaxml = MagicMock()
