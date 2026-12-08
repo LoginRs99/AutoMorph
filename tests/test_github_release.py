@@ -511,7 +511,7 @@ class TestGitHubRelease(unittest.TestCase):
         self.assertIn("## GitHub releases published", calls[0].kwargs["body"])
         self.assertIn("**Published:** 1 app(s)", calls[0].kwargs["body"])
         self.assertIn("[Open GitHub release for TikTok]", calls[0].kwargs["body"])
-        self.assertIn("Version 44.5.0", calls[0].kwargs["body"])
+        self.assertIn("version 44.6.3", calls[0].kwargs["body"])
 
         self.assertEqual(calls[1].kwargs["title"], "AutoMorph: 2 GitHub releases published")
         self.assertIn("**Published:** 2 app(s)", calls[1].kwargs["body"])
