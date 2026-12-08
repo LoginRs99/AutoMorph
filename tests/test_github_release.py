@@ -459,10 +459,13 @@ class TestGitHubRelease(unittest.TestCase):
             self.assertFalse(cat_again)
             self.assertEqual(mock_put_cat.call_count, 1)
 
-    def test_7_apprise_single_vs_multi_compact_formatting(self) -> None:
+    def test_7_apprise_notifications_are_structured_and_accessible(self) -> None:
         mock_apprise_mod = MagicMock()
         mock_apobj = MagicMock()
         mock_apprise_mod.Apprise.return_value = mock_apobj
+        mock_apprise_mod.NotifyFormat.MARKDOWN = "markdown"
+        mock_apprise_mod.NotifyType.SUCCESS = "success"
+        mock_apprise_mod.NotifyType.FAILURE = "failure"
 
         item1 = {
             "package_name": "com.a",
@@ -499,14 +502,38 @@ class TestGitHubRelease(unittest.TestCase):
             )
 
         calls = mock_apobj.notify.call_args_list
-        self.assertEqual(calls[0].kwargs["title"], "AutoMorph: TikTok v44.6.3 released")
-        self.assertIn("Version: 44.5.0 -> 44.6.3", calls[0].kwargs["body"])
-        self.assertEqual(calls[1].kwargs["title"], "AutoMorph: 2 apps released")
-        self.assertIn("• TikTok v44.6.3", calls[1].kwargs["body"])
-        self.assertIn("• YouTube v21.30.216", calls[1].kwargs["body"])
-        self.assertEqual(calls[2].kwargs["title"], "AutoMorph: com.fail failed")
-        self.assertEqual(calls[3].kwargs["title"], "AutoMorph: 2 failures/alerts")
-        self.assertIn("• CertApp", calls[3].kwargs["body"])
+        self.assertEqual(len(calls), 4)
+
+        # Success notifications expose clear counts, headings and descriptive links.
+        self.assertEqual(calls[0].kwargs["title"], "AutoMorph: 1 GitHub release published")
+        self.assertEqual(calls[0].kwargs["body_format"], "markdown")
+        self.assertEqual(calls[0].kwargs["notify_type"], "success")
+        self.assertIn("## GitHub releases published", calls[0].kwargs["body"])
+        self.assertIn("**Published:** 1 app(s)", calls[0].kwargs["body"])
+        self.assertIn("[Open GitHub release for TikTok]", calls[0].kwargs["body"])
+        self.assertIn("version 44.6.3", calls[0].kwargs["body"])
+
+        self.assertEqual(calls[1].kwargs["title"], "AutoMorph: 2 GitHub releases published")
+        self.assertIn("**Published:** 2 app(s)", calls[1].kwargs["body"])
+        self.assertIn("1. **TikTok**", calls[1].kwargs["body"])
+        self.assertIn("2. **YouTube**", calls[1].kwargs["body"])
+        self.assertIn("tiktok-v44.6.3", calls[1].kwargs["body"])
+
+        # Failures are categorized and use the failure notification type.
+        self.assertEqual(calls[2].kwargs["title"], "AutoMorph: 1 build issue")
+        self.assertEqual(calls[2].kwargs["notify_type"], "failure")
+        self.assertIn("### Failed builds", calls[2].kwargs["body"])
+        self.assertIn("Stage: DL", calls[2].kwargs["body"])
+        self.assertIn("Reason: 404", calls[2].kwargs["body"])
+
+        self.assertEqual(calls[3].kwargs["title"], "AutoMorph: 2 build issues")
+        self.assertIn("**Build failures:** 1", calls[3].kwargs["body"])
+        self.assertIn("**Signing certificate alerts:** 1", calls[3].kwargs["body"])
+        self.assertIn("### Signing certificate alerts", calls[3].kwargs["body"])
+        self.assertIn("Previous certificate: aaa", calls[3].kwargs["body"])
+        self.assertIn("Upload blocked to protect update/signature compatibility.", calls[3].kwargs["body"])
+
+        self.assertEqual(github_release._markdown_escape("Smart_Launcher"), r"Smart\_Launcher")
 
     def test_8_hook_signature_compile_and_yaml_validation(self) -> None:
         sig = inspect.signature(github_release.main)
@@ -1069,7 +1096,7 @@ class TestGitHubRelease(unittest.TestCase):
         cat = json.loads(uploaded_files["catalog.json"])
         self.assertTrue(any(a["patched_package"] == "com.lg.android.piko" for a in cat["apps"]))
         mock_apobj.notify.assert_called_once()
-        self.assertEqual(mock_apobj.notify.call_args.kwargs["title"], "AutoMorph: 4 apps released")
+        self.assertEqual(mock_apobj.notify.call_args.kwargs["title"], "AutoMorph: 4 GitHub releases published")
 
     def test_17_goopdl_clears_stale_split_dir(self) -> None:
         fake_pyaxml = MagicMock()

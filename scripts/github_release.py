@@ -2119,8 +2119,15 @@ def publish_repo_catalog(
     return committed
 
 
-def _dispatch_apprise(title: str, body: str) -> None:
-    """Internal helper to send a title/body notification to configured APPRISE_URL targets."""
+def _markdown_escape(value: Any) -> str:
+    """Escapes text values before inserting them into Markdown notifications."""
+    special = set("\\*_{}[]()#|>~")
+    special.add(chr(96))
+    return "".join(("\\" + char) if char in special else char for char in str(value or ""))
+
+
+def _dispatch_apprise(title: str, body: str, notify_type: str = "info") -> None:
+    """Sends a Markdown notification through all configured Apprise targets."""
     apprise_url = os.getenv("APPRISE_URL", "").strip()
     if not apprise_url:
         return
@@ -2137,50 +2144,67 @@ def _dispatch_apprise(title: str, body: str) -> None:
         apobj = apprise.Apprise()
         for u in urls:
             apobj.add(u)
-        apobj.notify(title=title, body=body)
-        logger.info(f"[✓] Sent Apprise notification: {title}")
+
+        notify_kwargs: dict[str, Any] = {
+            "title": title,
+            "body": body,
+        }
+        notify_format = getattr(apprise, "NotifyFormat", None)
+        if notify_format is not None:
+            notify_kwargs["body_format"] = getattr(notify_format, "MARKDOWN", "markdown")
+
+        notify_types = getattr(apprise, "NotifyType", None)
+        if notify_types is not None:
+            notify_kwargs["notify_type"] = getattr(notify_types, notify_type.upper(), notify_type)
+        else:
+            notify_kwargs["notify_type"] = notify_type
+
+        delivered = apobj.notify(**notify_kwargs)
+        if delivered:
+            logger.info(f"[✓] Sent Apprise notification: {title}")
+        else:
+            logger.warning(f"[!] Apprise reported that notification delivery failed: {title}")
     except Exception as e:
         logger.warning(f"[!] Failed to send Apprise notification: {e}")
 
 
 def send_apprise_notification(published_items: list[dict[str, Any]], repo: str) -> None:
     """
-    Sends an adaptive Apprise notification: detailed when 1 app is published,
-    compact multi-app digest when multiple apps are published together.
+    Sends an accessible release digest with consistent headings, explicit labels,
+    descriptive release links, and a success notification type.
     """
-    apprise_url = os.getenv("APPRISE_URL", "").strip()
-    if not apprise_url or not published_items:
+    if not os.getenv("APPRISE_URL", "").strip() or not published_items:
         return
 
-    if len(published_items) == 1:
-        item = published_items[0]
-        clean_name = item.get("clean_name") or item.get("package_name")
-        version_name = item.get("version_name", "")
-        tag = item.get("tag", "")
-        ver_trans = item.get("version_transition") or f"v{version_name}"
-        patch_diff = item.get("patch_diff_short") or "No patch changes"
-        release_url = f"https://github.com/{repo}/releases/tag/{tag}"
+    repo_url = f"https://github.com/{repo}"
+    release_lines = [
+        "## GitHub releases published",
+        "",
+        f"**Published:** {len(published_items)} app(s)",
+        f"**Build repository:** [Open {repo}]({repo_url})",
+        "",
+        "### Published apps",
+    ]
 
-        title = f"AutoMorph: {clean_name} v{version_name} released"
-        body = (
-            f"Version: {ver_trans}\n"
-            f"Patches: {patch_diff}\n"
-            f"Tag: {tag}\n"
-            f"Release: {release_url}"
+    for index, item in enumerate(published_items, start=1):
+        clean_name = _markdown_escape(item.get("clean_name") or item.get("package_name") or "Unknown app")
+        version_name = _markdown_escape(item.get("version_name") or "unknown")
+        tag = str(item.get("tag") or "")
+        compact_diff = _markdown_escape(
+            item.get("diff_summary") or item.get("patch_diff_short") or "Updated"
         )
-    else:
-        title = f"AutoMorph: {len(published_items)} apps released"
-        lines = []
-        for item in published_items:
-            clean_name = item.get("clean_name") or item.get("package_name")
-            version_name = item.get("version_name", "")
-            tag = item.get("tag", "")
-            compact_diff = item.get("diff_summary") or item.get("patch_diff_short") or "updated"
-            release_url = f"https://github.com/{repo}/releases/tag/{tag}"
-            lines.append(f"• {clean_name} v{version_name} ({compact_diff}) — {release_url}")
-        body = "\n".join(lines)
+        release_url = f"{repo_url}/releases/tag/{quote(tag, safe='-._')}" if tag else repo_url
+        release_lines.extend([
+            f"{index}. **{clean_name}** — version {version_name}",
+            f"   - Changes: {compact_diff}",
+            f"   - [Open GitHub release for {clean_name}]({release_url})",
+        ])
 
-    _dispatch_apprise(title=title, body=body)
+    title = (
+        f"AutoMorph: {len(published_items)} GitHub release"
+        f"{'s' if len(published_items) != 1 else ''} published"
+    )
+    _dispatch_apprise(title=title, body="\n".join(release_lines), notify_type="success")
 
 
 def send_apprise_failure_notification(
@@ -2189,8 +2213,8 @@ def send_apprise_failure_notification(
     repo: str,
 ) -> None:
     """
-    Sends an adaptive Apprise alert when APPRISE_NOTIFY_ON_FAILURE is enabled and
-    either `patch_failures` or `cert_mismatches` is non-empty.
+    Sends a structured failure digest with explicit failure categories and
+    actionable context when APPRISE_NOTIFY_ON_FAILURE is enabled.
     """
     if not _parse_bool_env("APPRISE_NOTIFY_ON_FAILURE", default=True):
         return
@@ -2199,39 +2223,61 @@ def send_apprise_failure_notification(
     if not failures and not cert_mismatches:
         return
 
-    apprise_url = os.getenv("APPRISE_URL", "").strip()
-    if not apprise_url:
+    if not os.getenv("APPRISE_URL", "").strip():
         return
 
-    entries: list[tuple[str, str]] = []
-    for pkg_name, fail_info in failures.items():
-        if isinstance(fail_info, dict):
-            targets = fail_info.get("target_versions") or []
-            attempts = fail_info.get("attempts") or []
-            last_attempt = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
-            stage = last_attempt.get("stage", "Pipeline")
-            reason = last_attempt.get("reason", "Unknown failure")
-            ver_str = str(targets[0][0]) if targets and isinstance(targets[0], (list, tuple)) else (str(targets[0]) if targets else "unknown")
-            entries.append((pkg_name, f"Build failed (v{ver_str}) at {stage}: {reason}"))
-        else:
-            entries.append((pkg_name, f"Build failed: {fail_info}"))
+    repo_url = f"https://github.com/{repo}"
+    body_lines = [
+        "## AutoMorph build issues detected",
+        "",
+        f"**Build failures:** {len(failures)}",
+        f"**Signing certificate alerts:** {len(cert_mismatches)}",
+        f"**Build repository:** [Open {repo}]({repo_url})",
+    ]
 
-    for mismatch in cert_mismatches:
-        pkg_name = mismatch.get("clean_name") or mismatch.get("package_name", "unknown")
-        ver_name = mismatch.get("version_name", "unknown")
-        old_c = str(mismatch.get("old_cert", ""))[:12]
-        new_c = str(mismatch.get("new_cert", ""))[:12]
-        entries.append((pkg_name, f"Cert mismatch (v{ver_name}): {old_c}... != {new_c}..."))
+    if failures:
+        body_lines.extend(["", "### Failed builds"])
+        for index, (pkg_name, fail_info) in enumerate(failures.items(), start=1):
+            if isinstance(fail_info, dict):
+                targets = fail_info.get("target_versions") or []
+                attempts = fail_info.get("attempts") or []
+                last_attempt = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
+                stage = _markdown_escape(last_attempt.get("stage", "Pipeline"))
+                reason = _markdown_escape(last_attempt.get("reason", "Unknown failure"))
+                ver_str = (
+                    str(targets[0][0])
+                    if targets and isinstance(targets[0], (list, tuple))
+                    else (str(targets[0]) if targets else "unknown")
+                )
+            else:
+                stage = "Pipeline"
+                reason = _markdown_escape(fail_info)
+                ver_str = "unknown"
+            body_lines.extend([
+                f"{index}. **{_markdown_escape(pkg_name)}**",
+                f"   - Version: {_markdown_escape(ver_str)}",
+                f"   - Stage: {stage}",
+                f"   - Reason: {reason}",
+            ])
 
-    if len(entries) == 1:
-        name, detail = entries[0]
-        title = f"AutoMorph: {name} failed"
-        body = f"Repository: {repo}\nDetail: {detail}"
-    else:
-        title = f"AutoMorph: {len(entries)} failures/alerts"
-        body = "\n".join(f"• {name} — {detail}" for name, detail in entries)
+    if cert_mismatches:
+        body_lines.extend(["", "### Signing certificate alerts"])
+        for index, mismatch in enumerate(cert_mismatches, start=1):
+            name = _markdown_escape(mismatch.get("clean_name") or mismatch.get("package_name") or "Unknown app")
+            version = _markdown_escape(mismatch.get("version_name") or "unknown")
+            old_cert = str(mismatch.get("old_cert") or "")[:12] or "unavailable"
+            new_cert = str(mismatch.get("new_cert") or "")[:12] or "unavailable"
+            body_lines.extend([
+                f"{index}. **{name}** — version {version}",
+                f"   - Previous certificate: {_markdown_escape(old_cert)}",
+                f"   - Current certificate: {_markdown_escape(new_cert)}",
+                "   - Upload blocked to protect update/signature compatibility.",
+            ])
 
-    _dispatch_apprise(title=title, body=body)
+    issue_count = len(failures) + len(cert_mismatches)
+    title = f"AutoMorph: {issue_count} build issue{'s' if issue_count != 1 else ''}"
+    _dispatch_apprise(title=title, body="\n".join(body_lines), notify_type="failure")
+
 
 
 def main(
