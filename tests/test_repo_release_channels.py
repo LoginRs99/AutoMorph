@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
+import requests
 from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -159,6 +160,105 @@ class TestMorpheReleaseDiscovery(unittest.TestCase):
         self.assertEqual(versions, {repo: "v2.6.0-dev.8"})
         self.assertTrue(get.call_args.args[0].endswith("/releases?per_page=100"))
         self.assertEqual(morphe.repo_details[repo]["release_data"]["tag_name"], "v2.6.0-dev.8")
+
+    def test_build_cache_uses_selected_release_and_removes_old_cache_after_success(self) -> None:
+        repo = "https://github.com/example/patches"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            cache_dir = root / "tools" / "morphe-data" / "patches" / "example-patches"
+            cache_dir.mkdir(parents=True)
+            old_bundle = cache_dir / "v1.0.0__patches.mpp"
+            old_bundle.write_bytes(b"old bundle")
+
+            selected = make_release(
+                "v2.0.0-dev.1",
+                prerelease=True,
+                published_at="2026-12-10T10:00:00Z",
+            )
+            selected["assets"][0]["browser_download_url"] = "https://example.test/selected.mpp"
+
+            morphe = Morphe.__new__(Morphe)
+            morphe.project_root = root
+            morphe.repo_details = {
+                repo: {
+                    "owner": "example",
+                    "repo_name": "patches",
+                    "repo_type": "github",
+                    "release_channel": "prerelease",
+                    "release_data": selected,
+                }
+            }
+
+            stream = MagicMock()
+            stream.__enter__.return_value = stream
+            stream.__exit__.return_value = False
+            stream.iter_content.return_value = [b"new bundle"]
+
+            with patch("morphe.requests.get", return_value=stream) as get:
+                cached = morphe.build_repo_cache({repo: {"com.example.app"}})
+
+            self.assertEqual(cached, {repo})
+            self.assertEqual(get.call_args.args[0], "https://example.test/selected.mpp")
+            bundles = list(cache_dir.glob("*.mpp"))
+            self.assertEqual(len(bundles), 1)
+            self.assertEqual(bundles[0].name, "v2.0.0-dev.1__patches.mpp")
+            self.assertEqual(bundles[0].read_bytes(), b"new bundle")
+
+    def test_failed_new_bundle_download_preserves_previous_cache_and_retries(self) -> None:
+        repo = "https://github.com/example/patches"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            cache_dir = root / "tools" / "morphe-data" / "patches" / "example-patches"
+            cache_dir.mkdir(parents=True)
+            old_bundle = cache_dir / "v1.0.0__patches.mpp"
+            old_bundle.write_bytes(b"old bundle")
+
+            selected = make_release(
+                "v2.0.0-dev.1",
+                prerelease=True,
+                published_at="2026-12-10T10:00:00Z",
+            )
+            selected["assets"][0]["browser_download_url"] = "https://example.test/selected.mpp"
+
+            morphe = Morphe.__new__(Morphe)
+            morphe.project_root = root
+            morphe.repo_details = {
+                repo: {
+                    "owner": "example",
+                    "repo_name": "patches",
+                    "repo_type": "github",
+                    "release_channel": "prerelease",
+                    "release_data": selected,
+                }
+            }
+
+            stream = MagicMock()
+            stream.__enter__.return_value = stream
+            stream.__exit__.return_value = False
+            stream.raise_for_status.side_effect = requests.exceptions.Timeout("network timeout")
+
+            with patch("morphe.requests.get", return_value=stream):
+                cached = morphe.build_repo_cache({repo: {"com.example.app"}})
+
+            self.assertEqual(cached, set())
+            self.assertEqual(old_bundle.read_bytes(), b"old bundle")
+            self.assertEqual(list(cache_dir.glob("*.mpp")), [old_bundle])
+            self.assertEqual(list(cache_dir.glob("*.tmp")), [])
+
+    def test_scan_updates_does_not_record_release_when_bundle_download_fails(self) -> None:
+        repo = "https://github.com/example/patches"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            morphe = Morphe.__new__(Morphe)
+            morphe.repo_details = {repo: {"owner": "example"}}
+            morphe.find_repo_version = MagicMock(return_value={repo: "v2.0.0-dev.1"})
+            morphe.check_repo_update = MagicMock(return_value={repo: {"com.example.app"}})
+            morphe.build_repo_cache = MagicMock(return_value=set())
+            morphe.write_repo_versions_json = MagicMock()
+            morphe.check_options_change = MagicMock(return_value={})
+
+            morphe.scan_updates()
+
+            morphe.write_repo_versions_json.assert_called_once_with({})
 
     def test_stable_uses_existing_latest_release_endpoint(self) -> None:
         repo = "https://github.com/example/patches"
