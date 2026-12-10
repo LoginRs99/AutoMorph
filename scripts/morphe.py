@@ -196,6 +196,10 @@ class Morphe:
                 )
                 cached_data = {}
 
+            if not isinstance(cached_data, dict):
+                logger.warning(" └── [!] repo_versions.json has an unexpected schema; refreshing configured repositories.")
+                cached_data = {}
+
             for repo in self.repo_details:
                 owner = self.repo_details[repo]['owner']
                 if repo not in cached_data:
