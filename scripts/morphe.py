@@ -379,7 +379,7 @@ class Morphe:
         return updated_repos
                     
     def write_repo_versions_json(self, new_repo_versions: dict[str, str]) -> None:
-        logger.info("\\n[*] Updating/creating repo version cache...")
+        logger.info("\n[*] Updating/creating repo version cache...")
 
         data = {}
         if self.repo_versions_json.is_file():
@@ -399,7 +399,7 @@ class Morphe:
         try:
             with open(self.repo_versions_json, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, sort_keys=True)
-                f.write("\\n")
+                f.write("\n")
             logger.info(f" └── [✓] '{self.repo_versions_json.name}' successfully updated.")
         except OSError as e:
             logger.error(f" └── [!] Failed to write {self.repo_versions_json.name}: {e}")
