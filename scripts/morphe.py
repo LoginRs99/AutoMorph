@@ -11,6 +11,17 @@ from datetime import datetime
 from pyaxmlparser.axmlprinter import AXMLPrinter
 from zipfile import ZipFile
 
+from compatibility import (
+    LATEST_VERSION_SENTINEL,
+    CompatibilityProfile,
+    PatchCompatibility,
+    build_compatibility_profiles,
+    build_target_options,
+    parse_morphe_patch_compatibility,
+    select_compatibility_profile,
+    versions_for_package,
+)
+
 logger = logging.getLogger(__name__)
 
 class Morphe:
@@ -35,6 +46,7 @@ class Morphe:
 
         self.repo_search: dict[str, set[str]] = {}
         self.enabled_patches_per_app: dict[str, dict[str, dict[str, str]]]
+        self.compatibility_profiles: dict[str, CompatibilityProfile] = {}
 
     def get_cached_repo(self, repo: str) -> Path | None:
         owner = self.repo_details[repo]['owner']
@@ -478,114 +490,105 @@ class Morphe:
         with open(self.options_checksum_json, "w", encoding="utf-8") as f:
             json.dump(existing_checksums, f, indent=2, sort_keys=True)
 
-    def merge_target_repos(self, package_name: str, repos: set[str], version_name: str) -> Path:
-        if len(repos) == 1:
-            logger.debug(f" └── Only one repo ('{next(iter(repos))}') for '{version_name}', package: '{package_name}'")
-            options_to_use = self.options_dir / package_name / f"{self.repo_details[next(iter(repos))]['owner']}_options.json"
-            return options_to_use
+    def merge_target_repos(
+        self,
+        package_name: str,
+        repos: set[str],
+        version_name: str,
+        selected_patches: dict[str, PatchCompatibility],
+    ) -> Path:
+        """Create an isolated Morphe options file for one selected profile.
 
+        The cached source options are user-owned settings. This method only
+        modifies fresh in-memory copies and never toggles the saved options.
+        """
         app_options_dir = self.options_dir / package_name
-        output = app_options_dir / f"{package_name}_merge_options_{version_name}.json"
-        merged_bundles = []
-        seen_shas = set()
-        logger.info(f"\n[*] Creating merged options.json for {package_name}...")
+        source_bundles: dict[str, list[dict]] = {}
 
-        for repo in repos:
-            logger.info(f" ├── Merging {repo}...")
-            owner = self.repo_details[repo]['owner']
+        configured_repos = self.detailed_patch_list.get(package_name, {}).get("repos", [])
+        ordered_repos = [repo for repo in configured_repos if repo in repos]
+        ordered_repos.extend(sorted(repo for repo in repos if repo not in ordered_repos))
+
+        for repo in ordered_repos:
+            owner = self.repo_details[repo]["owner"]
             options_file = app_options_dir / f"{owner}_options.json"
+            if not options_file.is_file():
+                raise ValueError(f"Options file is missing for selected repository {owner}: {options_file}")
 
-            with open(options_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            try:
+                with options_file.open("r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Unable to read options for selected repository {owner}: {exc}") from exc
 
-            for block in data:
-                sha = block.get("meta", {}).get("sha256")
-                if sha in seen_shas:
-                    logger.info(f"    [!] Skipping duplicate bundle (sha256={sha}) from {owner}")
-                    continue
-                seen_shas.add(sha)
-                merged_bundles.append(block)  # keep meta + patches exactly as generated
+            if isinstance(data, dict):
+                entries = [data]
+            elif isinstance(data, list):
+                entries = data
+            else:
+                raise ValueError(f"Unexpected options format for selected repository {owner}")
 
-        with open(output, "w", encoding="utf-8") as f:
+            source_bundles[repo] = entries
+
+        merged_bundles = build_target_options(source_bundles, selected_patches)
+        if not merged_bundles:
+            raise ValueError(f"No usable options bundles found for {package_name} v{version_name}")
+
+        profile_signature = sorted(
+            (alias, patch.repo, patch.patch_name)
+            for alias, patch in selected_patches.items()
+        )
+        cache_key = hashlib.sha256(
+            json.dumps([version_name, profile_signature], sort_keys=True).encode("utf-8")
+        ).hexdigest()[:16]
+        output = app_options_dir / ".generated" / f"{package_name}_target_options_{cache_key}.json"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("w", encoding="utf-8") as f:
             json.dump(merged_bundles, f, indent=2)
 
-        total_patches = sum(len(b.get("patches", {})) for b in merged_bundles)
-        logger.info(f" └── [✓] Merged {len(merged_bundles)} bundles "
-            f"({total_patches} patches total) into: {output}")
-
+        enabled_count = sum(
+            1
+            for bundle in merged_bundles
+            for patch in (bundle.get("patches") or {}).values()
+            if isinstance(patch, dict) and patch.get("enabled")
+        )
+        logger.info(
+            f" └── [✓] Created isolated options for {package_name} v{version_name}: "
+            f"{enabled_count} profile-compatible patch(es). Saved source options unchanged."
+        )
         return output
-
-    def check_aliase_clash(self, package_name: str, target_version: str, enabled_patches_per_app_versions: dict, options_to_use: Path) -> None:
-        with open(options_to_use, "r", encoding="utf-8") as f:
-            data = json.load(f)
-
-        entries = [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
-
-        for alias, details in enabled_patches_per_app_versions.items():
-            if len(details) > 1:
-                logger.info(f" └── [!] Alias found {alias}")
-                for repo, patch_info in details.items():
-                    shas = self.get_sha(repo, package_name)
-                    patch_name = patch_info[0]
-                    patch_version_name = patch_info[2]
-
-                    for entry in entries:
-                        if not isinstance(entry, dict):
-                            continue
-                        sha = entry.get('meta', {}).get('sha256')
-
-                        if not sha or sha not in shas:
-                            continue
-
-                        patches = entry.get('patches', {})
-                        if isinstance(patches, dict) and patch_name in patches:
-                            is_enabled = patches[patch_name].get('enabled', False)
-
-                            if target_version != patch_version_name and is_enabled:
-                                logger.info(f"       └── [!] Disabling {patch_name} in {repo} as version does not match target.")
-                                patches[patch_name]['enabled'] = False
-
-                            elif target_version == patch_version_name and not is_enabled:
-                                logger.info(f"       └── [!] Enabling {patch_name} in {repo} as version matches target.")
-                                patches[patch_name]['enabled'] = True
-
-        with open(options_to_use, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-
-    def get_sha(self, repo: str, package_name: str) -> set[str]:
-        shas = set()
-        owner = self.repo_details[repo]['owner']
-        options_file = self.options_dir / package_name / f"{owner}_options.json"
-
-        with open(options_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-
-        for entry in data:
-            if isinstance(entry, dict):
-                sha = entry.get('meta', {}).get('sha256')
-                if sha:
-                    shas.add(sha)
-
-        return shas
 
 #################################
 #      GET PATCH VERSOINS       #
 #################################
 
-    def get_patch_versions_main(self, enabled_patches_per_app: dict[str, dict[str, dict[str, str]]], enabled_repos: set[str]) -> tuple[dict[str, list[str]], dict[str, dict[str, dict[str, tuple[str, tuple[int, ...], str]]]]]:
-        enabled_patches_per_app_versions = self.get_patch_versions(enabled_repos, enabled_patches_per_app)
+    def get_patch_versions_main(
+        self,
+        enabled_patches_per_app: dict[str, dict[str, dict[str, str]]],
+        enabled_repos: set[str],
+    ) -> tuple[
+        dict[str, list[str]],
+        dict[str, dict[str, dict[str, PatchCompatibility]]],
+    ]:
+        enabled_patches_per_app_versions = self.get_patch_versions(
+            enabled_repos, enabled_patches_per_app
+        )
         package_req = self.find_package_req(enabled_patches_per_app_versions)
         return package_req, enabled_patches_per_app_versions
 
-    def get_patch_versions(self, enabled_repos: set[str], enabled_patches_per_app: dict[str, dict[str, dict[str, str]]]) -> dict[str, dict[str, dict[str, tuple[str, tuple[int, ...], str]]]]: 
+    def get_patch_versions(
+        self,
+        enabled_repos: set[str],
+        enabled_patches_per_app: dict[str, dict[str, dict[str, str]]],
+    ) -> dict[str, dict[str, dict[str, PatchCompatibility]]]:
         logger.info(f"\n[*] Searching for patches in {len(enabled_repos)} repos:")
-        enabled_patches_per_app_versions = {}
+        enabled_patches_per_app_versions: dict[
+            str, dict[str, dict[str, PatchCompatibility]]
+        ] = {}
 
         for repo in enabled_repos:
             logger.info(f" ├── {repo}")
-
             cached_repo = self.get_cached_repo(repo)
-
             if not cached_repo:
                 continue
 
@@ -607,116 +610,178 @@ class Morphe:
 
             if result.returncode in (130, 143, -2, -15, -9) or result.returncode < 0:
                 logger.critical("\n │     └── [!] Patch listing cancelled by user.")
-                raise KeyboardInterrupt("Cancelled by user")
+                raise KeyboardInterrupt("Patch listing cancelled by user")
 
-            if result.returncode == 0:
-                logger.info(f" │     └── [✓] Success!")
-                for block in result.stdout.split('Index: ')[1:]:
-                    patch_search = re.search(r"Name:\s*(.+)", block)
-                    if not patch_search:
+            if result.returncode != 0:
+                err_msg = (
+                    result.stderr.strip().splitlines()[-1]
+                    if result.stderr and result.stderr.strip()
+                    else "Unknown error"
+                )
+                logger.error(
+                    f" │     └── [✗] Repo search failed (exit code {result.returncode}): {err_msg}"
+                )
+                continue
+
+            logger.info(f" │     └── [✓] Success!")
+            parsed_patches = parse_morphe_patch_compatibility(result.stdout)
+
+            for package_name, aliases in enabled_patches_per_app.items():
+                for alias, repo_patches in aliases.items():
+                    patch_name = repo_patches.get(repo)
+                    if not patch_name:
                         continue
 
-                    patch_name = patch_search.group(1).strip()
-                    package_sections = re.split(r"Package name:\s*", block)[1:]
+                    metadata = parsed_patches.get(patch_name)
+                    versions = versions_for_package(metadata or {}, package_name)
+                    if versions is None:
+                        logger.warning(
+                            f" │     └── [!] Enabled patch '{patch_name}' from {repo} "
+                            f"does not declare compatibility for {package_name}; excluding it."
+                        )
+                        continue
 
-                    # 1. Parse versions (take the first listed compatible version or default to (0, 0, 0))
-                    # 2. Package-specific patches
-                    if package_sections:
-                        for section in package_sections:
-                            pkg = section.split()[0]
-                            version_search = re.search(r"Compatible versions:\s*(.+)", section)
-                            first_ver_line = version_search.group(1).strip().splitlines()[0] if version_search else ""
-                            version_digits = re.findall(r"\d+", first_ver_line)
-                            tup_ver = tuple(int(d) for d in version_digits) if version_digits else (0, 0, 0)
-                            ver_str = first_ver_line.strip() if version_digits else "0.0.0"
-                            if pkg in enabled_patches_per_app:
-                                for alias, details in enabled_patches_per_app[pkg].items():
-                                    if repo in details and details[repo] == patch_name:
-                                        enabled_patches_per_app_versions.setdefault(pkg, {}).setdefault(alias, {})[repo] = (patch_name, tup_ver, ver_str)
-                    # 3. Genuine universal patches (check if any configured app wants this patch)
-                    else:
-                        for app_pkg, aliases in enabled_patches_per_app.items():
-                            for alias, details in aliases.items():
-                                if repo in details and details[repo] == patch_name:
-                                    enabled_patches_per_app_versions.setdefault(app_pkg, {}).setdefault(alias, {})[repo] = (patch_name, (0, 0, 0), '0.0.0')
-
-            else:
-                err_msg = result.stderr.strip().splitlines()[-1] if result.stderr else "Unknown error"
-                logger.error(f" │     └── [✗] Repo search failed (exit code {result.returncode}): {err_msg}")
+                    enabled_patches_per_app_versions.setdefault(
+                        package_name, {}
+                    ).setdefault(alias, {})[repo] = PatchCompatibility(
+                        patch_name=patch_name,
+                        repo=repo,
+                        versions=versions,
+                    )
 
         return enabled_patches_per_app_versions
-     
-    def find_package_req(self, enabled_patches_per_app_versions: dict[str, dict[str, dict[str, tuple[str, tuple[int, ...], str]]]]) -> dict[str, list[str]]:
-        package_req_tup = {}
 
-        for package_name, aliases  in enabled_patches_per_app_versions.items():
-            version = set()
-            for aliase_details in aliases.values():
-                for repo_detials in aliase_details.values():
-                    tup_ver = repo_detials[1]
-                    str_ver = repo_detials[2]
-                    version.add((tup_ver, str_ver))
+    def _previous_patched_versions(self, package_name: str) -> list[str]:
+        """Return prior successful APK versions, newest build first."""
+        patched_json = self.state_dir / "patched.json"
+        previous: list[tuple[float, str]] = []
 
-            sorted_versions = sorted(version, key=lambda item: item[0], reverse=True)
+        try:
+            if patched_json.is_file():
+                with patched_json.open("r", encoding="utf-8") as f:
+                    registry = json.load(f)
+                package_versions = registry.get(package_name, {}) if isinstance(registry, dict) else {}
+                if isinstance(package_versions, dict):
+                    for version, entry in package_versions.items():
+                        if not isinstance(entry, dict):
+                            continue
+                        metadata = entry.get("metadata") or {}
+                        timestamp = 0.0
+                        if isinstance(metadata, dict):
+                            raw_ms = metadata.get("time_ms")
+                            if raw_ms is not None:
+                                try:
+                                    timestamp = float(raw_ms) / 1000.0
+                                except (TypeError, ValueError):
+                                    timestamp = 0.0
+                            if not timestamp and metadata.get("time"):
+                                try:
+                                    timestamp = datetime.strptime(
+                                        str(metadata["time"]), "%Y-%m-%d %H:%M:%S"
+                                    ).timestamp()
+                                except (TypeError, ValueError):
+                                    timestamp = 0.0
+                        previous.append((timestamp, str(version)))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning(f"[!] Unable to read previous patched versions for {package_name}: {exc}")
 
-            package_req_tup[package_name] = [ver_str for _, ver_str in sorted_versions]
+        if not previous:
+            package_dir = self.patched_dir / package_name
+            if package_dir.is_dir():
+                for version_dir in package_dir.iterdir():
+                    if not version_dir.is_dir():
+                        continue
+                    apk = version_dir / f"{package_name}_{version_dir.name}_patched.apk"
+                    if apk.is_file():
+                        previous.append((apk.stat().st_mtime, version_dir.name))
 
-        return package_req_tup
+        previous.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [version for _, version in previous]
 
-#################################
-#            PATCH              #
-#################################
+    def find_package_req(
+        self,
+        enabled_patches_per_app_versions: dict[
+            str, dict[str, dict[str, PatchCompatibility]]
+        ],
+    ) -> dict[str, list[str]]:
+        package_requirements: dict[str, list[str]] = {}
+        self.compatibility_profiles = {}
 
-    def check_options_to_use(self, package_name: str, target_version: str, latest: bool, enabled_patches_per_app_versions: dict, run: int) -> tuple[set[str], Path]:
-        if run == 1:
-            repos = self.check_repo_reqs(enabled_patches_per_app_versions[package_name], target_version)
-            options_to_use = self.merge_target_repos(package_name, repos, target_version)
-            self.check_aliase_clash(package_name, target_version, enabled_patches_per_app_versions[package_name], options_to_use)
-            logger.debug("run == 1")
-        if run == 2:
-            target_tuple = tuple(int(x) for x in re.findall(r"\d+", target_version))
-            repo_per_version = self.check_repo_per_version(enabled_patches_per_app_versions[package_name])
-            logger.debug(f"Check options to use, repo per version: {repo_per_version}")
-            if latest:
-                repos = repo_per_version[(0, 0, 0)] 
-            else:
-                repos = repo_per_version[target_tuple]
-            options_to_use = self.merge_target_repos(package_name, repos, target_version)
-            self.check_aliase_clash(package_name, target_version, enabled_patches_per_app_versions[package_name], options_to_use)
-            logger.debug("run == 2")
+        for package_name, aliases in enabled_patches_per_app_versions.items():
+            app_config = self.detailed_patch_list.get(package_name, {})
+            repo_order = app_config.get("repos", [])
+            profiles = build_compatibility_profiles(aliases, repo_order)
+            preferred_version = app_config.get("preferred_version")
+            previous_versions = self._previous_patched_versions(package_name)
 
-        if len(repos) == 0:
-            logger.error(f" └── [✗] No repos found for target version: {target_version}")
-            raise ValueError(f"No repos found for target version: {target_version}")
-
-        logger.debug(f"Check options to use: repo_versions/repos:\n{target_version} {repos}")
-
-        return repos, options_to_use
-
-    def check_repo_reqs(self, aliase_details: dict[str, dict[str, tuple[str, tuple[int, ...], str]]], target_version: str) -> set[str]:
-        repos = set()
-        for alias, repo_details in aliase_details.items():
-            for repo, (patch_name, version_tuple, version_string) in repo_details.items():
-                if version_string == target_version:
-                    repos.add(repo)
-                    break
+            selection = select_compatibility_profile(
+                profiles,
+                preferred_version=preferred_version,
+                previous_versions=previous_versions,
+            )
+            if selection is None:
+                if preferred_version:
+                    logger.error(
+                        f"[!] No compatibility profile for {package_name} supports "
+                        f"preferred_version '{preferred_version}'. Skipping this app."
+                    )
                 else:
-                    best_candidate = max(repo_details.items(), key=lambda item: item[1][1])
-                    chosen_repo = best_candidate[0]
-                    if chosen_repo:
-                        repos.add(chosen_repo)
-                    else:
-                        logger.error(f" └── [!] No repo found for alias: {alias}")
-        return repos
+                    logger.warning(
+                        f"[!] No compatible patch profile found for {package_name}. Skipping this app."
+                    )
+                continue
 
-    def check_repo_per_version(self, aliase_details: dict[str, dict[str, tuple[str, tuple[int, ...], str]]]) -> dict[tuple[int, ...], set[str]]:
-        output = {}
+            self.compatibility_profiles[package_name] = selection.profile
+            package_requirements[package_name] = list(selection.ordered_versions)
 
-        for repo_details in aliase_details.values():
-            for repo, val in repo_details.items():
-                output.setdefault(val[1], set()).add(repo)
+            logger.info(
+                f"\n[*] {package_name}: discovered {len(profiles)} compatibility profile(s)."
+            )
+            for profile in profiles:
+                logger.info(
+                    f" ├── {', '.join(profile.versions)} "
+                    f"({profile.patch_count} enabled patch alias(es))"
+                )
+            logger.info(
+                f" └── Selected profile: {', '.join(selection.profile.versions)} "
+                f"({selection.reason})."
+            )
 
-        return output 
+        return package_requirements
+
+    def check_options_to_use(
+        self,
+        package_name: str,
+        target_version: str,
+    ) -> tuple[set[str], Path]:
+        profile = self.compatibility_profiles.get(package_name)
+        if profile is None:
+            raise ValueError(f"No compatibility profile was selected for {package_name}")
+
+        if (
+            target_version not in profile.versions
+            and LATEST_VERSION_SENTINEL not in profile.versions
+        ):
+            raise ValueError(
+                f"Target {target_version} is outside the selected compatibility profile "
+                f"({', '.join(profile.versions)}). Refusing to cross profiles."
+            )
+
+        repos = {patch.repo for patch in profile.patches.values()}
+        if not repos:
+            raise ValueError(f"No repositories selected for {package_name} v{target_version}")
+
+        options_to_use = self.merge_target_repos(
+            package_name,
+            repos,
+            target_version,
+            dict(profile.patches),
+        )
+        logger.info(
+            f"[*] Using {len(profile.patches)} profile-compatible patch alias(es) "
+            f"from {len(repos)} repo(s) for {package_name} v{target_version}."
+        )
+        return repos, options_to_use
 
     def patch(self, package_name: str, version_name: str, repos: set[str], options_to_use: Path, striplibs: bool, strat: int) -> tuple[bool, Path | str | None, str | None, dict | None]:
         dest = None
