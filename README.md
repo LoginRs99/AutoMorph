@@ -120,6 +120,7 @@ docker compose -f default_compose.yaml up -d
 - **Signing Certificate Fingerprint Guard:** Parses the APK Signature Scheme v2/v3 block (`APK Sig Block 42`) and hashes the X.509 DER certificate before uploading. Mismatches abort the upload to prevent `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (temporarily set `ALLOW_CERT_CHANGE=true` only after confirming an intentional key rotation, then set it back to `false`).
 - **"What Changed" Release Diffs & Live Builds Dashboard:** Same-version rebuilds update the release notes (`PATCH`) with version transitions and `+ / -` patch diffs. `publish_repo_readme` maintains a scannable builds table + expandable `<details>` cards in `automorph-builds/README.md`, alongside rolling `CHANGELOG.md` and `catalog.json`.
 - **Apprise Notifications & Failure Alerts:** `APPRISE_URL` sends detailed alerts for single-app releases and compact multi-app digests when multiple apps release together, plus failure/cert-mismatch alerts (`APPRISE_NOTIFY_ON_FAILURE=true`).
+- **Generic Compatibility Profiles:** Resolves every Morphe-compatible version and groups versions by their exact enabled-patch set. It preserves the previous successful profile, supports an optional per-package `preferred_version`, and restricts fallback to the selected profile without modifying saved patch options.
 - **Automated Upstream Sync:** [`.github/workflows/upstream-sync.yaml`](.github/workflows/upstream-sync.yaml) runs weekly (and via `workflow_dispatch`) to merge `holjab/AutoMorph` (`main`) into a `sync/upstream-main` PR.
 
 ---
