@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import py_compile
+import re
 import struct
 import sys
 import tempfile
@@ -228,7 +229,13 @@ class TestGitHubRelease(unittest.TestCase):
         self.assertFalse(settings["releaseTitleAsVersion"])
         self.assertTrue(settings["versionDetection"])
         self.assertTrue(settings["autoApkFilterByArch"])
-        self.assertEqual(settings["filterReleasesByRegEx"], "^tiktok-v")
+        self.assertEqual(settings["filterReleaseTitlesByRegEx"], "^TikTok v")
+        self.assertNotIn("filterReleasesByRegEx", settings)
+        self.assertEqual(settings["updateHealthFilteredReleases"], "off")
+        self.assertEqual(app_entry["id"], "com.zhiliaoapp.musically")
+        self.assertEqual(app_entry["name"], "TikTok")
+        self.assertEqual(settings["appName"], "TikTok")
+        self.assertEqual(app_entry["latestVersion"], "44.6.3")
         self.assertEqual(settings["apkFilterRegEx"], r"^tiktok-.*\.apk$")
         deeplink = github_release._build_obtainium_deeplink(app_entry)
         parsed_link = urlparse(deeplink)
@@ -239,6 +246,92 @@ class TestGitHubRelease(unittest.TestCase):
         self.assertTrue(redirect_uri.startswith("obtainium://app/"))
         imported_entry = json.loads(unquote(redirect_uri.removeprefix("obtainium://app/")))
         self.assertEqual(imported_entry, app_entry)
+
+    def test_obtainium_names_and_filters_preserve_release_identity(self) -> None:
+        cases = [
+            (
+                "com.poncle.vampiresurvivors",
+                "com.poncle.vampiresurvivors",
+                "com-poncle-vampiresurvivors",
+                "Vampire Survivors",
+                "1.16.111",
+                r"^com\.poncle\.vampiresurvivors v",
+            ),
+            (
+                "com.yazio.android",
+                "com.yazio.android",
+                "com-yazio-android",
+                "YAZIO",
+                "26.47.2",
+                r"^com\.yazio\.android v",
+            ),
+            (
+                "com.alibaba.aliexpresshd",
+                "com.alibaba.aliexpresshd",
+                "com-alibaba-aliexpresshd",
+                "AliExpress",
+                "8.180.1",
+                r"^com\.alibaba\.aliexpresshd v",
+            ),
+            (
+                "ginlemon.flowerfree",
+                "ginlemon.flowerfree",
+                "ginlemon-flowerfree",
+                "Smart Launcher",
+                "6.6 build 029",
+                r"^ginlemon\.flowerfree v",
+            ),
+            (
+                "com.spotify.music",
+                "Spotify",
+                "spotify",
+                "Spotify",
+                "9.2.4.2644",
+                r"^Spotify v",
+            ),
+            (
+                "com.zhiliaoapp.musically",
+                "TikTok",
+                "tiktok",
+                "TikTok",
+                "48.1.3",
+                r"^TikTok v",
+            ),
+        ]
+
+        for (
+            package_name,
+            title_name,
+            slug,
+            display_name,
+            version,
+            title_filter,
+        ) in cases:
+            with self.subTest(package_name=package_name):
+                entry = github_release._build_obtainium_app_entry(
+                    patched_package_name=package_name,
+                    clean_name=title_name,
+                    slug=slug,
+                    latest_version=version,
+                    repo="user/builds",
+                )
+                settings = json.loads(entry["additionalSettings"])
+
+                self.assertEqual(entry["id"], package_name)
+                self.assertEqual(entry["name"], display_name)
+                self.assertEqual(settings["appName"], display_name)
+                self.assertEqual(entry["latestVersion"], version)
+                self.assertEqual(settings["filterReleaseTitlesByRegEx"], title_filter)
+                self.assertNotIn("filterReleasesByRegEx", settings)
+                self.assertEqual(settings["updateHealthFilteredReleases"], "off")
+                self.assertEqual(settings["apkFilterRegEx"], rf"^{re.escape(slug)}-.*\.apk$")
+
+                title_pattern = re.compile(settings["filterReleaseTitlesByRegEx"])
+                self.assertRegex(f"{title_name} v{version} (arm64-v8a)", title_pattern)
+                if title_name != "TikTok":
+                    self.assertNotRegex("TikTok v48.1.3 (arm64-v8a)", title_pattern)
+                else:
+                    self.assertNotRegex("Spotify v9.2.4.2644 (arm64-v8a)", title_pattern)
 
     def test_3a_unchanged_apk_refreshes_obtainium_release_link_without_reupload(self) -> None:
         apk_path = self.tmp / "unchanged.apk"
@@ -880,7 +973,11 @@ class TestGitHubRelease(unittest.TestCase):
         cfg_body = mock_up.call_args.kwargs["body"]
         self.assertIn("img.shields.io/badge/Active%20Apps-1-20cfce?style=flat-square", cfg_body)
         self.assertIn("Obtainium%20v1.x%20Export", cfg_body)
-        self.assertIn("| **X LG** | `com.lg.android.piko` | `^x\\-lg-v` |", cfg_body)
+        expected_title_filter = f"^{re.escape('X LG')} v"
+        self.assertIn(
+            f"| **X LG** | `com.lg.android.piko` | `{expected_title_filter}` |",
+            cfg_body,
+        )
 
     def test_15_state_dir_apks_discovery_and_stale_prefix_rewrite(self) -> None:
         # Simulate container where patched.json has stale /automorph/apps/patched/...
@@ -1088,7 +1185,11 @@ class TestGitHubRelease(unittest.TestCase):
         x_settings = json.loads(by_name["X LG"]["additionalSettings"])
         self.assertFalse(x_settings["verifyLatestTag"])
         self.assertFalse(x_settings["releaseTitleAsVersion"])
-        self.assertEqual(x_settings["filterReleasesByRegEx"], "^x\\-lg-v")
+        self.assertEqual(
+            x_settings["filterReleaseTitlesByRegEx"],
+            f"^{re.escape('X LG')} v",
+        )
+        self.assertEqual(x_settings["updateHealthFilteredReleases"], "off")
 
         self.assertIn("README.md", uploaded_files)
         self.assertIn("CHANGELOG.md", uploaded_files)
