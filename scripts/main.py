@@ -13,6 +13,7 @@ import apkpure_fetcher
 import logging
 import manager
 import github_release
+from repo_releases import normalize_release_channel
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +163,7 @@ def check_env(project_root: Path):
     if not os.getenv("SMTP_USERNAME") or not os.getenv("SMTP_PASSWORD"):
         logger.warning(f"[*] No SMTP_USERNAME, or SMTP_PASSWORD specified in enviroment. Unable to send email.")
 
-def parse_yaml(conf: dict) -> tuple: 
+def parse_yaml(conf: dict) -> tuple:
     low_spec_mode = conf.get("low_spec_mode", False)
     architecture = conf["architecture"]
     striplibs = conf["striplibs"]
@@ -173,7 +174,6 @@ def parse_yaml(conf: dict) -> tuple:
     repo_details = {}
 
     for package in conf.get("packages") or []:
-
         if not package:
             continue
 
@@ -182,7 +182,6 @@ def parse_yaml(conf: dict) -> tuple:
         repos = package.get('repos') or []
 
         patch_aliases = package.get('patch_aliases') or []
-
         for alias in patch_aliases:
             if not alias:
                 continue
@@ -194,15 +193,18 @@ def parse_yaml(conf: dict) -> tuple:
 
         for repo in repos:
             match = re.findall(r"https://(.+?).com/(.+?)/(.+)", repo)
-
             if not match:
                 logger.warning(f"[!] Invalid GitHub or GitLab URL: {repo}")
                 continue
-            
+
             repo_type = match[0][0]
             owner = match[0][1]
             repo_name = match[0][2]
-            repo_details[repo] = {'owner': owner, 'repo_name': repo_name, 'repo_type': repo_type}
+            repo_details[repo] = {
+                'owner': owner,
+                'repo_name': repo_name,
+                'repo_type': repo_type,
+            }
 
         preferred_version = str(package.get('preferred_version') or '').strip() or None
         detailed_app_list.setdefault(package_name, {}).update({
@@ -211,7 +213,39 @@ def parse_yaml(conf: dict) -> tuple:
             'preferred_version': preferred_version,
         })
 
+    # One shared .mpp cache exists per repository URL, so release channel
+    # overrides are global per repository, not per package reference.
+    raw_channels = conf.get("repo_release_channels") or {}
+    if not isinstance(raw_channels, dict):
+        raise ValueError(
+            "'repo_release_channels' must map repository URLs to 'stable' or 'prerelease'."
+        )
+
+    configured_channels = {}
+    for raw_repo, raw_channel in raw_channels.items():
+        repo_url = str(raw_repo or "").strip().rstrip("/")
+        if repo_url:
+            configured_channels[repo_url] = normalize_release_channel(raw_channel)
+
+    known_repo_keys = {repo.rstrip("/"): repo for repo in repo_details}
+    for repo_url, channel in configured_channels.items():
+        repo_key = known_repo_keys.get(repo_url)
+        if repo_key is None:
+            logger.warning(f"[!] Ignoring release channel override for unconfigured repository: {repo_url}")
+            continue
+
+        details = repo_details[repo_key]
+        if channel == "prerelease" and details["repo_type"] != "github":
+            raise ValueError(
+                f"Prerelease release channel is only supported for GitHub repositories: {repo_key}"
+            )
+        details["release_channel"] = channel
+
+    for details in repo_details.values():
+        details.setdefault("release_channel", "stable")
+
     return architecture, striplibs, detailed_app_list, repo_details, low_spec_mode, max_original_packages, max_patched_packages
+
 
 def check_patched_version(package_req: dict, patched: Path, arch: str, sources: Path, force: bool):
     logger.debug(f"\npackage_req:\n{package_req}\n")
