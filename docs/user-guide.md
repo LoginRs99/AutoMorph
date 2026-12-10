@@ -125,7 +125,7 @@ Profile selection follows this order:
 2. **Previous successful build:** retain the profile that contains the most recently patched version.
 3. **First build / no matching history:** choose the profile that covers the most enabled patch aliases; if tied, choose the profile with the newest supported version.
 
-Within the selected profile, versions are tried newest first. If one download or patch attempt fails, AutoMorph falls back only to another version in that same profile. It never crosses into a different compatibility profile automatically.
+Within the selected profile, versions are tried newest first. When a plain version and a suffixed variant have the same numeric version (for example, `21.49.127` and `21.49.127-SECONDARY`), AutoMorph tries the unsuffixed version first and retains the suffixed build as a fallback. A higher numeric version still takes priority. If one download or patch attempt fails, AutoMorph falls back only to another version in that same profile. It never crosses into a different compatibility profile automatically.
 
 ```mermaid
 flowchart TD
