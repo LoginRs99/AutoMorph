@@ -248,18 +248,44 @@ class TestMorpheReleaseDiscovery(unittest.TestCase):
 
     def test_scan_updates_does_not_record_release_when_bundle_download_fails(self) -> None:
         repo = "https://github.com/example/patches"
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with tempfile.TemporaryDirectory():
             morphe = Morphe.__new__(Morphe)
-            morphe.repo_details = {repo: {"owner": "example"}}
+            morphe.repo_details = {repo: {"owner": "example", "release_channel": "prerelease"}}
             morphe.find_repo_version = MagicMock(return_value={repo: "v2.0.0-dev.1"})
             morphe.check_repo_update = MagicMock(return_value={repo: {"com.example.app"}})
             morphe.build_repo_cache = MagicMock(return_value=set())
             morphe.write_repo_versions_json = MagicMock()
-            morphe.check_options_change = MagicMock(return_value={})
+            morphe.check_options_change = MagicMock(return_value={repo: {"com.example.app"}})
 
-            morphe.scan_updates()
-
+            self.assertEqual(morphe.scan_updates(), {})
+            self.assertIn(repo, morphe.repo_release_failures)
             morphe.write_repo_versions_json.assert_called_once_with({})
+
+    def test_missing_prerelease_does_not_reuse_configured_stable_cache(self) -> None:
+        repo = "https://github.com/example/patches"
+        morphe = Morphe.__new__(Morphe)
+        morphe.repo_details = {repo: {"owner": "example", "release_channel": "prerelease"}}
+        morphe.find_repo_version = MagicMock(return_value={})
+        morphe.check_repo_update = MagicMock(return_value={})
+        morphe.check_options_change = MagicMock(return_value={repo: {"com.example.app"}})
+
+        self.assertEqual(morphe.scan_updates(), {})
+        self.assertIn(repo, morphe.repo_release_failures)
+
+    def test_forced_build_does_not_readd_prerelease_repository_after_resolution_failure(self) -> None:
+        repo = "https://github.com/example/patches"
+        morphe = Morphe.__new__(Morphe)
+        morphe.force = True
+        morphe.detailed_patch_list = {
+            "com.example.app": {"repos": [repo]}
+        }
+        morphe.repo_release_failures = {repo}
+        morphe.scan_updates = MagicMock(return_value={})
+        morphe.options_main = MagicMock(return_value=({}, set()))
+        morphe.get_patch_versions_main = MagicMock(return_value=({}, {}))
+
+        self.assertIsNone(morphe.package_req_main())
+        self.assertEqual(morphe.repo_search, {})
 
     def test_stable_uses_existing_latest_release_endpoint(self) -> None:
         repo = "https://github.com/example/patches"
