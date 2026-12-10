@@ -180,6 +180,21 @@ class TestCompatibilityProfiles(unittest.TestCase):
         profiles = build_compatibility_profiles(self.patches)
         self.assertIsNone(select_compatibility_profile(profiles, preferred_version="99.0.0"))
 
+    def test_preferred_version_is_allowed_for_unrestricted_profile(self) -> None:
+        profiles = build_compatibility_profiles(
+            {"one": {"repo": PatchCompatibility("Universal", "repo")}}
+        )
+        choice = select_compatibility_profile(profiles, preferred_version="9.8.7")
+        self.assertEqual(choice.ordered_versions, ("9.8.7",))
+
+    def test_previous_success_matches_unrestricted_profile(self) -> None:
+        profiles = build_compatibility_profiles(
+            {"one": {"repo": PatchCompatibility("Universal", "repo")}}
+        )
+        choice = select_compatibility_profile(profiles, previous_versions=["9.8.7"])
+        self.assertEqual(choice.ordered_versions, (LATEST_VERSION_SENTINEL,))
+        self.assertIn("previous successful unrestricted profile", choice.reason)
+
     def test_equal_coverage_tie_breaks_toward_newest_version(self) -> None:
         patches = {
             "old": {"r": PatchCompatibility("Old patch", "r", ("1.0.0",))},
