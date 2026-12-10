@@ -21,7 +21,7 @@ Welcome to the AutoMorph user guide! This document explains how to use the web i
 - [4. Triggering Builds & Patching Strategies](#4-triggering-builds--patching-strategies)
   - [4.1 Manual Single or Batch Builds](#41-manual-single-or-batch-builds)
   - [4.2 Scheduled Automated Builds](#42-scheduled-automated-builds)
-  - [4.3 Patching Strategies & Fallback Flow (Strategy 1 vs. Strategy 2)](#43-patching-strategies--fallback-flow-strategy-1-vs-strategy-2)
+  - [4.3 Compatibility Profiles & Safe Fallback](#43-compatibility-profiles--safe-fallback)
 - [5. System & Performance Settings](#5-system--performance-settings)
   - [5.1 Low-Spec Mode (Recommended for Free Tier)](#51-low-spec-mode-recommended-for-free-tier)
   - [5.2 Repository Delivery Base URL (Optional)](#52-repository-delivery-base-url-optional)
