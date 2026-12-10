@@ -49,6 +49,7 @@ class Morphe:
         self.repo_search: dict[str, set[str]] = {}
         self.enabled_patches_per_app: dict[str, dict[str, dict[str, str]]]
         self.compatibility_profiles: dict[str, CompatibilityProfile] = {}
+        self.repo_release_failures: set[str] = set()
 
     def get_cached_repo(self, repo: str) -> Path | None:
         owner = self.repo_details[repo]['owner']
@@ -72,8 +73,15 @@ class Morphe:
 
         if self.force:
             (package_name, details), = self.detailed_patch_list.items()
-            self.repo_search = dict.fromkeys(details["repos"], {package_name})
-        
+            failed_repos = getattr(self, "repo_release_failures", set())
+            selected_repos = [repo for repo in details["repos"] if repo not in failed_repos]
+            self.repo_search = dict.fromkeys(selected_repos, {package_name})
+            if failed_repos.intersection(details["repos"]):
+                logger.error(
+                    f"[!] Forced rebuild will skip repositories whose configured release "
+                    f"could not be resolved or cached: {sorted(failed_repos.intersection(details['repos']))}"
+                )
+
         if not self.repo_search:
             logger.info("\n[✓] No updated option files or new/updated repos found.\n Exiting...")
             return None
@@ -88,10 +96,21 @@ class Morphe:
 
     def scan_updates(self) -> dict[str, set[str]]:
         new_repo_versions = self.find_repo_version()
+        # A prerelease opt-in must never reuse a previously cached stable bundle
+        # when no published prerelease can be resolved.
+        self.repo_release_failures = {
+            repo
+            for repo, details in self.repo_details.items()
+            if details.get("release_channel", "stable") == "prerelease"
+            and repo not in new_repo_versions
+        }
         updated_repos = self.check_repo_update(new_repo_versions)
 
         if updated_repos:
             cached_repos = self.build_repo_cache(updated_repos)
+            cache_failures = set(updated_repos) - cached_repos
+            self.repo_release_failures.update(cache_failures)
+
             # Do not record a release tag unless its bundle was downloaded.
             # Otherwise a transient network failure would suppress retries.
             cacheable_versions = {
@@ -102,9 +121,18 @@ class Morphe:
             self.write_repo_versions_json(cacheable_versions)
 
         if all(repo in updated_repos for repo in self.repo_details):
-            return updated_repos
+            return {
+                repo: packages
+                for repo, packages in updated_repos.items()
+                if repo not in self.repo_release_failures
+            }
 
-        return self.check_options_change(updated_repos)
+        option_updates = self.check_options_change(updated_repos)
+        return {
+            repo: packages
+            for repo, packages in option_updates.items()
+            if repo not in self.repo_release_failures
+        }
 
     def find_repo_version(self) -> dict[str, str]:
         """Resolve the selected release tag for each configured patch repository."""
