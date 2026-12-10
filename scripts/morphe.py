@@ -541,7 +541,7 @@ class Morphe:
         cache_key = hashlib.sha256(
             json.dumps([version_name, profile_signature], sort_keys=True).encode("utf-8")
         ).hexdigest()[:16]
-        output = app_options_dir / f"{package_name}_target_options_{cache_key}.json"
+        output = app_options_dir / ".generated" / f"{package_name}_target_options_{cache_key}.json"
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("w", encoding="utf-8") as f:
             json.dump(merged_bundles, f, indent=2)
