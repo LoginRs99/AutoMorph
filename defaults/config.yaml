@@ -11,6 +11,11 @@ max_logs: 5
 max_original_packages: null
 max_patched_packages: null
 
+
+# Optional per-repository GitHub release-channel overrides.
+# Omit a repository (or set it to "stable") to keep using stable releases.
+repo_release_channels: {}
+
 # Ingress and repository base URL configuration
 preferred_endpoint: null       # "cloudflare", "pangolin", "tailscale", "local", or "custom" (null = defaults to first active tunnel or local)
 custom_base_url: null          # e.g. "http://192.168.1.100:8080" or "https://automorph.example.com"
