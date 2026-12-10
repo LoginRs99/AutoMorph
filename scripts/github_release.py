@@ -1700,7 +1700,7 @@ def publish_obtainium_config_release(
         "2. Open **Obtainium → Import/Export → Obtainium Import** and select the JSON file.",
         "3. *(Private repo only)* Add a read-only GitHub PAT (`Contents: Read`) under **Settings → Source-Specific → GitHub PAT**.",
         "",
-        "| Name | Patched Package ID | Tag Filter |",
+        "| Name | Patched Package ID | Release Title Filter |",
         "| --- | --- | --- |",
     ]
     if apps:
@@ -1713,8 +1713,8 @@ def publish_obtainium_config_release(
                 settings = json.loads(app.get("additionalSettings") or "{}")
             except Exception:
                 settings = {}
-            tag_filter = str(settings.get("filterReleasesByRegEx") or "")
-            body_lines.append(f"| **{app_name}** | `{app_id}` | `{tag_filter}` |")
+            title_filter = str(settings.get("filterReleaseTitlesByRegEx") or "")
+            body_lines.append(f"| **{app_name}** | `{app_id}` | `{title_filter}` |")
     else:
         body_lines.append("| *No active apps* | - | - |")
 

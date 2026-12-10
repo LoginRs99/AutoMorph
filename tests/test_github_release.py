@@ -973,7 +973,11 @@ class TestGitHubRelease(unittest.TestCase):
         cfg_body = mock_up.call_args.kwargs["body"]
         self.assertIn("img.shields.io/badge/Active%20Apps-1-20cfce?style=flat-square", cfg_body)
         self.assertIn("Obtainium%20v1.x%20Export", cfg_body)
-        self.assertIn("| **X LG** | `com.lg.android.piko` | `^x\\-lg-v` |", cfg_body)
+        expected_title_filter = f"^{re.escape('X LG')} v"
+        self.assertIn(
+            f"| **X LG** | `com.lg.android.piko` | `{expected_title_filter}` |",
+            cfg_body,
+        )
 
     def test_15_state_dir_apks_discovery_and_stale_prefix_rewrite(self) -> None:
         # Simulate container where patched.json has stale /automorph/apps/patched/...
@@ -1181,7 +1185,11 @@ class TestGitHubRelease(unittest.TestCase):
         x_settings = json.loads(by_name["X LG"]["additionalSettings"])
         self.assertFalse(x_settings["verifyLatestTag"])
         self.assertFalse(x_settings["releaseTitleAsVersion"])
-        self.assertEqual(x_settings["filterReleasesByRegEx"], "^x\\-lg-v")
+        self.assertEqual(
+            x_settings["filterReleaseTitlesByRegEx"],
+            f"^{re.escape('X LG')} v",
+        )
+        self.assertEqual(x_settings["updateHealthFilteredReleases"], "off")
 
         self.assertIn("README.md", uploaded_files)
         self.assertIn("CHANGELOG.md", uploaded_files)
