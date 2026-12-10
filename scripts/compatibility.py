@@ -261,7 +261,7 @@ def select_compatibility_profile(
 ) -> ProfileSelection | None:
     """Select a profile without crossing compatibility tracks during fallback.
 
-    An explicit preference wins and fails closed if it is unsupported. Next,
+    An explicit preference wins and fails closed if unsupported. Next,
     preserve the profile of the most recently successful build. On a first
     build, choose the profile covering the most enabled aliases; ties go to
     the newest supported version.
@@ -275,6 +275,13 @@ def select_compatibility_profile(
             if preferred in profile.versions:
                 ordered = (preferred, *(v for v in profile.versions if v != preferred))
                 return ProfileSelection(profile, ordered, f"configured preferred version {preferred}")
+        for profile in profiles:
+            if LATEST_VERSION_SENTINEL in profile.versions:
+                return ProfileSelection(
+                    profile,
+                    (preferred,),
+                    f"configured preferred version {preferred} on an unrestricted profile",
+                )
         return None
 
     for previous in previous_versions:
@@ -289,6 +296,13 @@ def select_compatibility_profile(
                     profile,
                     profile.versions,
                     f"previous successful compatibility profile ({version})",
+                )
+        for profile in profiles:
+            if LATEST_VERSION_SENTINEL in profile.versions:
+                return ProfileSelection(
+                    profile,
+                    profile.versions,
+                    f"previous successful unrestricted profile ({version})",
                 )
 
     best_count = max(profile.patch_count for profile in profiles)
