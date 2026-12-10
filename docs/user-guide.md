@@ -59,6 +59,18 @@ Once you navigate to your AutoMorph portal (via your [configured tunnel](tunnels
 ### 2.2 Choosing Patch Repositories
 Specify which patch repository to use for the app (e.g., ReVanced, Morphe patches, or custom community repositories). AutoMorph queries the repository releases and discovers compatible patches.
 
+**Optional preferred compatibility version:** When a package ID is used by multiple app variants or patch tracks, you can pin the preferred Morphe version in `tools/automorph-data/config.yaml`. This is an exact version name from the patch repository, not a Play Store version range:
+
+```yaml
+packages:
+  - package_name: com.example.app
+    repos:
+      - https://github.com/example/patches
+    preferred_version: "1.2.3"
+```
+
+The preference overrides automatic selection and the last successful profile. If the configured version is no longer supported by the enabled patches, AutoMorph skips that app rather than silently switching profiles. Omit `preferred_version` to use automatic selection.
+
 ### 2.3 Enabling and Disabling Apps
 Each app card features a toggle switch:
 * **Enabled (ON)**: Included in daily scheduled patching checks.
@@ -103,35 +115,39 @@ Without patch aliases, having both patches enabled could cause collisions or pat
 ### 4.2 Scheduled Automated Builds
 AutoMorph includes an internal daily scheduler. It runs automatically once every 24 hours at the time configured in your system settings.
 
-### 4.3 Patching Strategies & Fallback Flow (Strategy 1 vs. Strategy 2)
-When AutoMorph begins patching a package, it collects the supported package versions across all enabled patches and sorts them from highest to lowest. It then runs through an automated two-stage patching pipeline:
+### 4.3 Compatibility Profiles & Safe Fallback
+
+AutoMorph now resolves enabled patches into **compatibility profiles** before downloading an APK. A profile groups versions that have the same set of compatible enabled patch implementations. This prevents different app variants that happen to share an Android package ID from being treated as interchangeable fallback versions.
+
+Profile selection follows this order:
+
+1. **Explicit preference:** use the exact `preferred_version` configured for the package.
+2. **Previous successful build:** retain the profile that contains the most recently patched version.
+3. **First build / no matching history:** choose the profile that covers the most enabled patch aliases; if tied, choose the profile with the newest supported version.
+
+Within the selected profile, versions are tried newest first. If one download or patch attempt fails, AutoMorph falls back only to another version in that same profile. It never crosses into a different compatibility profile automatically.
 
 ```mermaid
-graph TD
-    A[Start Patching Package] --> B[Collect Supported Versions<br/>Highest to Lowest]
-    B --> C[Strategy 1: Attempt All Enabled Patches]
-    C -->|Try Highest Version| D{Patch Succeeded?}
-    D -->|Yes| E[Build Successful! Save APK]
-    D -->|No| F{More Versions Available?}
-    F -->|Yes| G[Step Down to Next Lower Version] --> C
-    F -->|No| H[Strategy 2: Version-Specific Patches Only]
-    H -->|Try Highest Version| I{Patch Succeeded?}
-    I -->|Yes| E
-    I -->|No| J{More Versions Available?}
-    J -->|Yes| K[Step Down to Next Lower Version] --> H
-    J -->|No| L[Build Failed: Log Errors]
+flowchart TD
+    A[Discover enabled patches and all compatibility targets] --> B[Build exact compatibility profiles]
+    B --> C{Preferred version configured?}
+    C -->|Yes| D[Select matching profile]
+    C -->|No| E{Previous successful profile available?}
+    E -->|Yes| F[Keep previous profile]
+    E -->|No| G[Choose greatest patch coverage; newest breaks ties]
+    D --> H[Try versions in selected profile, newest first]
+    F --> H
+    G --> H
+    H --> I{Download and strict Morphe patch succeed?}
+    I -->|Yes| J[Save patched APK]
+    I -->|No| K{Another version in this profile?}
+    K -->|Yes| H
+    K -->|No| L[Report profile failure]
 ```
 
-#### Strategy 1: All Enabled Patches (Force Mode)
-* **How it works**: AutoMorph attempts to apply **all enabled patches** to the highest listed supported package version (running Morphe CLI with `--force`).
-* **Fallback**: If patching fails (for example, if a newly released app version changed bytecode that a particular patch cannot yet handle), AutoMorph does not immediately give up. It moves down the version list, attempting to patch the next lower supported version with all enabled patches.
-* **Goal**: Maximizes feature coverage by trying to give you every patch you asked for on the most modern version possible.
+**Saved patch settings are preserved.** For each build target, AutoMorph generates a separate temporary options file that enables only the selected profile's patch implementations. It does not toggle the original repository options files, so changing profiles does not rewrite your saved patch selections.
 
-#### Strategy 2: Version-Specific Patches Only (Strict Compatibility Mode)
-* **When it activates**: If all supported versions fail under Strategy 1, AutoMorph skips to Strategy 2.
-* **How it works**: AutoMorph resets back to the top of the version list, but this time **only enables patches that are explicitly declared compatible with that exact version** (plus universal patches with no version restrictions). Any patch not certified for that version is excluded.
-* AutoMorph works down the version list under Strategy 2 until it finds a combination that builds cleanly.
-* **Goal**: Guarantees you still get a working, stably patched application even if certain cutting-edge patches are not compatible with newer versions.
+A manual or forced AutoMorph rebuild still rebuilds the selected profile; it does not mean “try every version listed by every enabled patch.” Morphe is invoked in strict compatibility mode without its `--force` flag. This keeps download fallback, patch selection, and Morphe's compatibility checks aligned.
 
 ---
 
