@@ -171,13 +171,30 @@ def versions_for_package(
     return tuple(dict.fromkeys(version for versions in matching for version in (versions or ())))
 
 
-def version_sort_key(version: str) -> tuple[tuple[tuple[int, object], ...], str]:
-    """A deterministic natural version key that preserves original strings."""
+def version_sort_key(
+    version: str,
+) -> tuple[tuple[int, ...], int, tuple[tuple[int, object], ...], str]:
+    """Sort versions naturally, preferring an unqualified release on numeric ties.
+
+    For example, 21.49.127 sorts ahead of 21.49.127-SECONDARY when both are
+    compatible. The full original token sequence remains a deterministic
+    tie-breaker for suffixed variants and non-standard version strings.
+    """
+    value = str(version).strip()
+    core_match = re.match(r"^\s*[vV]?(\d+(?:[.-]\d+)*)", value)
+    if core_match:
+        numeric_core = tuple(int(token) for token in re.findall(r"\d+", core_match.group(1)))
+        suffix = value[core_match.end() :].strip(" .-_")
+        release_rank = 1 if not suffix else 0
+    else:
+        numeric_core = ()
+        release_rank = 0
+
     tokens = tuple(
         (0, int(token)) if token.isdigit() else (1, token.casefold())
-        for token in re.findall(r"\d+|[A-Za-z]+", str(version))
+        for token in re.findall(r"\d+|[A-Za-z]+", value)
     )
-    return tokens, str(version).casefold()
+    return numeric_core, release_rank, tokens, value.casefold()
 
 
 def build_compatibility_profiles(
