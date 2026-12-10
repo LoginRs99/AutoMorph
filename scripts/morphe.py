@@ -558,42 +558,6 @@ class Morphe:
         )
         return output
 
-        if len(repos) == 1:
-            logger.debug(f" └── Only one repo ('{next(iter(repos))}') for '{version_name}', package: '{package_name}'")
-            options_to_use = self.options_dir / package_name / f"{self.repo_details[next(iter(repos))]['owner']}_options.json"
-            return options_to_use
-
-        app_options_dir = self.options_dir / package_name
-        output = app_options_dir / f"{package_name}_merge_options_{version_name}.json"
-        merged_bundles = []
-        seen_shas = set()
-        logger.info(f"\n[*] Creating merged options.json for {package_name}...")
-
-        for repo in repos:
-            logger.info(f" ├── Merging {repo}...")
-            owner = self.repo_details[repo]['owner']
-            options_file = app_options_dir / f"{owner}_options.json"
-
-            with open(options_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-
-            for block in data:
-                sha = block.get("meta", {}).get("sha256")
-                if sha in seen_shas:
-                    logger.info(f"    [!] Skipping duplicate bundle (sha256={sha}) from {owner}")
-                    continue
-                seen_shas.add(sha)
-                merged_bundles.append(block)  # keep meta + patches exactly as generated
-
-        with open(output, "w", encoding="utf-8") as f:
-            json.dump(merged_bundles, f, indent=2)
-
-        total_patches = sum(len(b.get("patches", {})) for b in merged_bundles)
-        logger.info(f" └── [✓] Merged {len(merged_bundles)} bundles "
-            f"({total_patches} patches total) into: {output}")
-
-        return output
-
 #################################
 #      GET PATCH VERSOINS       #
 #################################
