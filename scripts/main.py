@@ -204,57 +204,72 @@ def parse_yaml(conf: dict) -> tuple:
             repo_name = match[0][2]
             repo_details[repo] = {'owner': owner, 'repo_name': repo_name, 'repo_type': repo_type}
 
-        detailed_app_list.setdefault(package_name, {}).update({'repos': repos, 'patch_aliases': aliase_map}) 
+        preferred_version = str(package.get('preferred_version') or '').strip() or None
+        detailed_app_list.setdefault(package_name, {}).update({
+            'repos': repos,
+            'patch_aliases': aliase_map,
+            'preferred_version': preferred_version,
+        })
 
     return architecture, striplibs, detailed_app_list, repo_details, low_spec_mode, max_original_packages, max_patched_packages
 
-def check_patched_version(package_req: list, patched: Path, arch: str, sources: Path, force: bool):
+def check_patched_version(package_req: dict, patched: Path, arch: str, sources: Path, force: bool):
     logger.debug(f"\npackage_req:\n{package_req}\n")
     needs_patching = {}
 
     for package_name, version_list in package_req.items():
         patched_package_path = patched / package_name
         first_it = True
+        target_versions = []
+        seen_versions = set()
 
-        target_versions_set = set()
         for version in version_list:
-            version_tup = version, False
-
+            is_latest = False
             logger.info(f"\n[*] {package_name} | v{version}")
 
             if version is None or str(version).strip().lower() in ("0.0.0", "any", "latest", "any / latest"):
-                logger.info(f" ├── [!] No version requirement for {package_name}. Looking for most up-to-date version for download...")
+                logger.info(
+                    f" ├── [!] No version requirement for {package_name}. "
+                    "Looking for the latest downloadable version..."
+                )
                 version_dict = apkpure_fetcher.get_latest_version(package_name, arch, sources)
-                version = version_dict['version']
-                version_tup = version_dict['version'], True
+                version = version_dict.get("version")
+                is_latest = True
 
             if not version:
                 logger.warning(f" └── [!] Could not resolve version for {package_name}. Skipping...")
                 continue
 
+            version = str(version)
+            if version in seen_versions:
+                continue
+            seen_versions.add(version)
+            version_tup = (version, is_latest)
+
             if force:
-                logger.info(" └── Forced via automorph console. Added to needs patching list..")
-                target_versions_set.add(version_tup)
+                logger.info(" └── Forced rebuild: selected compatibility-profile version queued.")
+                target_versions.append(version_tup)
                 first_it = False
                 continue
 
             patched_version_path = patched_package_path / version
-            
             if not patched_version_path.is_dir():
                 logger.info(" └── Version directory does not exist. Added to needs patching list.")
-                target_versions_set.add(version_tup)
+                target_versions.append(version_tup)
                 first_it = False
                 continue
-        
-            logger.info(" ├── Version directory exists. Checking for apk...")
 
+            logger.info(" ├── Version directory exists. Checking for apk...")
             filename = f"{package_name}_{version}_patched.apk"
             file_path = patched_version_path / filename
+
             if file_path.is_file():
-                
                 if first_it:
-                    logger.info(f" └── [✓] {filename} latest version {version} already patched. Skipping package...")
-                    target_versions_set.clear()
+                    logger.info(
+                        f" └── [✓] {filename} latest selected-profile version already patched. "
+                        "Skipping package..."
+                    )
+                    target_versions.clear()
                     break
 
                 logger.info(f" └── [✓] {filename} already exists - not proceeding with patch.")
@@ -262,99 +277,132 @@ def check_patched_version(package_req: list, patched: Path, arch: str, sources: 
                 continue
 
             logger.info(f" └── {filename} does not exist. Added to needs patching list.")
-            target_versions_set.add(version_tup)
+            target_versions.append(version_tup)
 
-        if target_versions_set:
-            needs_patching[package_name] = {'target_versions': sorted(target_versions_set, key=lambda v: v[0], reverse=True), 'patch_attempt': 0}
-
+        if target_versions:
+            needs_patching[package_name] = {
+                'target_versions': target_versions,
+                'patch_attempt': 0,
+            }
 
     logger.info("\n[*] SUMMARY: Packages in download list:")
     if needs_patching:
-        for pkg, needs_patching_details in needs_patching.items():
-            for i, (version, _) in enumerate(needs_patching_details['target_versions']):
+        for pkg, details in needs_patching.items():
+            for i, (version, _) in enumerate(details['target_versions']):
                 if i == 0:
                     logger.info(f" └── '{pkg}' 'v{version}'")
                 else:
-                    logger.info(f"       └── 'Backup no. {i}:' 'v{version}'")
+                    logger.info(f"       └── 'Fallback no. {i}:' 'v{version}'")
     else:
         logger.info(" └── [✓] None! All packages are up to date.")
 
     return needs_patching
 
 def patch_piepline(package_name, details, downloader, morphe, enabled_patches, patched_dir, striplibs: bool, force: bool) -> tuple[bool, list[dict], dict]:
+    """Try versions in one selected compatibility profile, newest first.
+
+    Every target is checked by Morphe without --force. Cross-profile fallback
+    is deliberately impossible because the resolver supplies only one profile.
+    """
     targets = details['target_versions']
-    patch_attempt = details.get('patch_attempt', 0)
     attempt_details = []
-    failed_downloads = set()
 
-    while patch_attempt < (len(targets) * 2):
-        if patch_attempt < len(targets):
-            run = 1
-            target_tuple = targets[patch_attempt]
-            target_version = target_tuple[0]
-            patched_package = patched_dir / package_name / target_version / f"{package_name}_{target_version}_patched.apk"
-        else:
-            run = 2
-            target_tuple = targets[(patch_attempt - len(targets))]
-            target_version = target_tuple[0]
-            patched_package = patched_dir / package_name / target_version / f"{package_name}_{target_version}_patched.apk"
-
-            if len(failed_downloads) == len(targets):
-                break
-            if target_version in failed_downloads:
-                patch_attempt += 1
-                continue
+    for patch_attempt, target_tuple in enumerate(targets):
+        target_version = target_tuple[0]
+        patched_package = (
+            patched_dir
+            / package_name
+            / target_version
+            / f"{package_name}_{target_version}_patched.apk"
+        )
 
         if patched_package.is_file() and not force:
             logger.info(f" └── [✓] {package_name} v{target_version} is already patched.")
-            return True, attempt_details, {'repos': None, "strat": run, 'output_dest': patched_package, 'attempt': None}
+            return True, attempt_details, {
+                'repos': None,
+                "strat": 2,
+                'output_dest': patched_package,
+                'attempt': None,
+            }
 
-        patch_list, dl_reason, package = downloader.download_package_main(package_name, target_version)
-
+        patch_list, dl_reason, package = downloader.download_package_main(
+            package_name, target_version
+        )
         if not patch_list:
-            logger.warning(f" └── [!] Base APK download/verification failed for v{target_version}.")
-            failed_downloads.add(target_version)
-            attempt_details.append({"version": target_version, "run": run, "stage": "Download / Verification", "reason": dl_reason or f"Base APK download/verification failed for v{target_version}"})
-            patch_attempt += 1
+            logger.warning(
+                f" └── [!] Base APK download/verification failed for v{target_version}."
+            )
+            attempt_details.append({
+                "version": target_version,
+                "run": 2,
+                "stage": "Download / Verification",
+                "reason": dl_reason or f"Base APK download/verification failed for v{target_version}",
+            })
+            if patch_attempt < len(targets) - 1:
+                logger.info(
+                    " └── [!] Trying the next version within the selected compatibility profile."
+                )
             continue
 
         try:
-            repos, options_to_use = morphe.check_options_to_use(package_name, target_version, target_tuple[1], enabled_patches, run)
-
-        except ValueError as e:
-            logger.error(f" └── [!] Options resolution failed ({e}). Trying backup version...")
-            attempt_details.append({'version': target_version, 'run': run, 'stage': "Options Resolution", 'reason': f"Options resolution failed ({e})"})
-            patch_attempt += 1
+            repos, options_to_use = morphe.check_options_to_use(
+                package_name, target_version
+            )
+        except ValueError as exc:
+            logger.error(f" └── [!] Compatibility/options resolution failed: {exc}")
+            attempt_details.append({
+                "version": target_version,
+                "run": 2,
+                "stage": "Options Resolution",
+                "reason": str(exc),
+            })
+            if patch_attempt < len(targets) - 1:
+                logger.info(
+                    " └── [!] Trying the next version within the selected compatibility profile."
+                )
             continue
 
-        result, dest, patch_reason, time = morphe.patch(package_name, target_version, repos, options_to_use, striplibs, run)
-        
+        result, dest, patch_reason, build_time = morphe.patch(
+            package_name,
+            target_version,
+            repos,
+            options_to_use,
+            striplibs,
+            2,
+        )
         if result:
-            winning_attempt = (patch_attempt + 1) if run == 1 else (patch_attempt - len(targets) + 1)
-            patched = {'version_name': target_version, 'repos': repos, 'strat': run, 'attempt': winning_attempt, 'options': options_to_use, 'output_dest': dest, 'results_dest': patch_reason, 'package': package, 'time': time}
+            patched = {
+                'version_name': target_version,
+                'repos': repos,
+                'strat': 2,
+                'attempt': patch_attempt + 1,
+                'options': options_to_use,
+                'output_dest': dest,
+                'results_dest': patch_reason,
+                'package': package,
+                'time': build_time,
+            }
             return True, attempt_details, patched
 
-        attempt_details.append({'version': target_version, 'run': run, 'stage': "Morphe Patching", 'reason': patch_reason or ("Incompatible bytecode" if run == 1 else "Fallback patch failure")})
+        attempt_details.append({
+            'version': target_version,
+            'run': 2,
+            'stage': "Morphe Patching",
+            'reason': patch_reason or "Morphe rejected or failed to patch this compatible target",
+        })
+        if patch_attempt < len(targets) - 1:
+            logger.info(
+                f" └── [!] Patching v{target_version} failed. "
+                "Trying the next version within the selected compatibility profile."
+            )
 
-        if run == 1:
-            if dest == "one_repo" and len(targets) == 1:
-                logger.warning(f"\n[✗] Only attempt failed for {package_name} when attempting all enabled patches. No other versions to try.")
-                return False, attempt_details, {'repos': None, "strat": None, 'output_dest': None, 'attempt': None}
-            
-            if patch_attempt < len(targets) - 1:
-                logger.info(f" └── [!] Patch failed on v{target_version} with all enabled patches attempted. Falling back to next version...")
-            else:
-                logger.info(f" └── [!] Patch failed on v{target_version} with all enabled patches attempted. No more versions to try.")
-                logger.info(f"      └── Will attempt to patch {targets[0]} with only version compatible patches enabled...")
-
-        else:
-            if patch_attempt < (len(targets) * 2) - 1:
-                logger.info(f" └── [!] Patch failed on v{target_version} with version specific patches selected. Falling back to next version...")
- 
-        patch_attempt += 1
-
-    logger.warning(f"\n[✗] All attempts failed for {package_name} when attempting to patch.")
-    return False, attempt_details, {'repos': None, "strat": None, 'output_dest': None, 'attempt': None}
+    logger.warning(f"\n[✗] All versions in the selected compatibility profile failed for {package_name}.")
+    return False, attempt_details, {
+        'repos': None,
+        "strat": None,
+        'output_dest': None,
+        'attempt': None,
+    }
 
 if __name__ == "__main__":
     project_root = Path(os.getenv("AUTOMORPH_ROOT", Path(__file__).resolve().parent.parent))
