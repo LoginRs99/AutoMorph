@@ -71,6 +71,16 @@ packages:
 
 The preference overrides automatic selection and the last successful profile. If the configured version is no longer supported by the enabled patches, AutoMorph skips that app rather than silently switching profiles. Omit `preferred_version` to use automatic selection.
 
+**Patch repository release channels:** All repositories use stable releases by default. To opt a GitHub patch repository into its latest published prerelease, add a top-level `repo_release_channels` mapping to `tools/automorph-data/config.yaml`. The setting is per repository URL, so every package using that repository shares the same cached patch bundle:
+
+```yaml
+repo_release_channels:
+  https://github.com/MorpheApp/morphe-patches: prerelease
+```
+
+Allowed values are `stable` and `prerelease`. Omit an entry or set it to `stable` for the default stable channel. Prerelease mode selects the newest published GitHub prerelease that contains a downloadable `.mpp` asset; it does not silently fall back to stable when no suitable prerelease exists. GitLab repositories support stable releases only because their Releases API does not expose an equivalent prerelease flag.
+
+
 ### 2.3 Enabling and Disabling Apps
 Each app card features a toggle switch:
 * **Enabled (ON)**: Included in daily scheduled patching checks.
