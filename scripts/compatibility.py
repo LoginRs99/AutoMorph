@@ -16,7 +16,7 @@ import re
 UNIVERSAL_PACKAGE = "*"
 LATEST_VERSION_SENTINEL = "0.0.0"
 
-_INDEX_RE = re.compile(r"(?m)^Index:\s*\d+\s*$")
+_INDEX_RE = re.compile(r"(?m)^[^\r\n]*\bIndex:[ \t]*\d+[ \t]*$")
 _NAME_RE = re.compile(r"(?m)^Name:\s*(.*?)\s*$")
 _PACKAGE_RE = re.compile(r"(?m)^[ \t]*Package name:\s*(.*?)\s*$")
 _VERSIONS_HEADER_RE = re.compile(r"(?m)^[ \t]*Compatible versions:\s*$")
