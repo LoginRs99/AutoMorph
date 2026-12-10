@@ -17,7 +17,7 @@ RELEASE_CHANNELS = frozenset({"stable", "prerelease"})
 
 def normalize_release_channel(value: Any = None) -> str:
     """Return a validated release channel; omitted values remain stable."""
-    channel = str(value or "stable").strip().lower()
+    channel = str("stable" if value is None else value).strip().lower()
     if channel not in RELEASE_CHANNELS:
         allowed = ", ".join(sorted(RELEASE_CHANNELS))
         raise ValueError(f"Invalid release channel {value!r}; expected one of: {allowed}")
@@ -101,10 +101,10 @@ def repo_release_changed(cached_version: Any, current_tag: str) -> bool:
             except (TypeError, ValueError):
                 return True
 
-        # Older AutoMorph versions stored only re.findall(r"\\d+", tag_name).
-        current_numbers = [int(value) for value in re.findall(r"\\d+", current_tag)]
+        # Older AutoMorph versions stored only re.findall(r"\d+", tag_name).
+        current_numbers = [int(value) for value in re.findall(r"\d+", current_tag)]
         is_plain_numeric_tag = bool(
-            re.fullmatch(r"[vV]?\\d+(?:[.-]\\d+)*", current_tag)
+            re.fullmatch(r"[vV]?\d+(?:[.-]\d+)*", current_tag)
         )
         return not (
             is_plain_numeric_tag
