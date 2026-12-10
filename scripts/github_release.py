@@ -186,6 +186,22 @@ KNOWN_APP_NAMES: dict[str, str] = {
 }
 
 
+# Friendly labels used only in Obtainium. GitHub release names, slugs, tags,
+# APK names, and Android package/version metadata intentionally stay unchanged.
+OBTAINIUM_DISPLAY_NAMES: dict[str, str] = {
+    "com.poncle.vampiresurvivors": "Vampire Survivors",
+    "com.yazio.android": "YAZIO",
+    "com.alibaba.aliexpresshd": "AliExpress",
+    "ginlemon.flowerfree": "Smart Launcher",
+}
+
+
+def _resolve_obtainium_display_name(
+    patched_package_name: str, fallback_name: str
+) -> str:
+    return OBTAINIUM_DISPLAY_NAMES.get(patched_package_name, fallback_name)
+
+
 def _resolve_display_name(package_name: str, raw_clean_name: Any) -> str:
     """Returns a friendly display name, falling back to KNOWN_APP_NAMES when raw_clean_name is empty or equals package_name."""
     raw = str(raw_clean_name or "").strip()
@@ -1469,10 +1485,16 @@ def _build_obtainium_app_entry(
 ) -> dict[str, Any]:
     """Builds an Obtainium GitHub source app entry matching Obtainium's export schema."""
     owner = repo.split("/", 1)[0]
+    obtainium_name = _resolve_obtainium_display_name(
+        patched_package_name, clean_name
+    )
+    # GitHub release titles are generated as "<clean_name> v<version> (<arch>)".
+    # Obtainium's GitHub source filters the release title, not the Git tag.
+    release_title_filter = f"^{re.escape(clean_name)} v"
     additional_settings = {
         "includePrereleases": False,
         "fallbackToOlderReleases": True,
-        "filterReleaseTitlesByRegEx": "",
+        "filterReleaseTitlesByRegEx": release_title_filter,
         "filterReleaseNotesByRegEx": "",
         "verifyLatestTag": False,
         "dontSortReleasesList": False,
@@ -1487,20 +1509,22 @@ def _build_obtainium_app_entry(
         "apkFilterRegEx": f"^{re.escape(slug)}-.*\\.apk$",
         "invertAPKFilter": False,
         "autoApkFilterByArch": True,
-        "appName": clean_name,
+        "appName": obtainium_name,
         "shizukuPretendToBeGooglePlay": False,
         "allowInsecure": False,
         "exemptFromBackgroundUpdates": False,
         "skipUpdateNotifications": False,
         "about": "",
         "refreshBeforeDownload": False,
-        "filterReleasesByRegEx": f"^{re.escape(slug)}-v",
+        # Shared multi-app repositories intentionally filter other apps' releases.
+        # Do not report those expected exclusions as update-health problems.
+        "updateHealthFilteredReleases": "off",
     }
     return {
         "id": patched_package_name,
         "url": f"https://github.com/{repo}",
         "author": owner,
-        "name": clean_name,
+        "name": obtainium_name,
         "latestVersion": latest_version,
         "preferredApkIndex": 0,
         "overrideSource": "GitHub",
@@ -1895,7 +1919,8 @@ def publish_repo_readme(
         "## Release & Update Behavior",
         "",
         "- Release tags are scoped per app as `<slug>-v<upstream-version>`; APK assets include the app slug and architecture.",
-        "- Obtainium imports filter both the release tag and APK asset by app slug, with automatic architecture filtering enabled.",
+        "- Obtainium imports filter GitHub release titles and APK assets per app, with automatic architecture filtering enabled.",
+        "- The filtered-release Update Health check is disabled per app because all apps share one repository; update checks and other health checks remain enabled.",
         "- The exported version remains the APK's real upstream version so it can be reconciled with Android's installed version.",
         "",
         "> **Same-version patch rebuilds:** if the patch set changes but the upstream app version does not, the release asset is replaced under the same tag and version. Obtainium may not report this as a new app version. This is intentional: fabricating a higher Android version would risk version reconciliation and update compatibility. Use a manual refresh/reinstall for a patch-only rebuild.",
