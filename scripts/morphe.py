@@ -21,6 +21,8 @@ from compatibility import (
     select_compatibility_profile,
     versions_for_package,
 )
+from repo_releases import repo_release_changed, select_github_release
+
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,7 @@ class Morphe:
         self.repo_search: dict[str, set[str]] = {}
         self.enabled_patches_per_app: dict[str, dict[str, dict[str, str]]]
         self.compatibility_profiles: dict[str, CompatibilityProfile] = {}
+        self.repo_release_failures: set[str] = set()
 
     def get_cached_repo(self, repo: str) -> Path | None:
         owner = self.repo_details[repo]['owner']
@@ -70,8 +73,15 @@ class Morphe:
 
         if self.force:
             (package_name, details), = self.detailed_patch_list.items()
-            self.repo_search = dict.fromkeys(details["repos"], {package_name})
-        
+            failed_repos = getattr(self, "repo_release_failures", set())
+            selected_repos = [repo for repo in details["repos"] if repo not in failed_repos]
+            self.repo_search = dict.fromkeys(selected_repos, {package_name})
+            if failed_repos.intersection(details["repos"]):
+                logger.error(
+                    f"[!] Forced rebuild will skip repositories whose configured release "
+                    f"could not be resolved or cached: {sorted(failed_repos.intersection(details['repos']))}"
+                )
+
         if not self.repo_search:
             logger.info("\n[✓] No updated option files or new/updated repos found.\n Exiting...")
             return None
@@ -86,91 +96,157 @@ class Morphe:
 
     def scan_updates(self) -> dict[str, set[str]]:
         new_repo_versions = self.find_repo_version()
+        # A prerelease opt-in must never reuse a previously cached stable bundle
+        # when no published prerelease can be resolved.
+        self.repo_release_failures = {
+            repo
+            for repo, details in self.repo_details.items()
+            if details.get("release_channel", "stable") == "prerelease"
+            and repo not in new_repo_versions
+        }
         updated_repos = self.check_repo_update(new_repo_versions)
 
         if updated_repos:
-            self.build_repo_cache(updated_repos)  
-            self.write_repo_versions_json(new_repo_versions)
+            cached_repos = self.build_repo_cache(updated_repos)
+            cache_failures = set(updated_repos) - cached_repos
+            self.repo_release_failures.update(cache_failures)
+
+            # Do not record a release tag unless its bundle was downloaded.
+            # Otherwise a transient network failure would suppress retries.
+            cacheable_versions = {
+                repo: tag
+                for repo, tag in new_repo_versions.items()
+                if repo not in updated_repos or repo in cached_repos
+            }
+            self.write_repo_versions_json(cacheable_versions)
 
         if all(repo in updated_repos for repo in self.repo_details):
-            return updated_repos
-        
-        return self.check_options_change(updated_repos)
+            return {
+                repo: packages
+                for repo, packages in updated_repos.items()
+                if repo not in self.repo_release_failures
+            }
 
-    def find_repo_version(self) -> dict[str, list[str]] | None:
-        repo_version = {}
+        option_updates = self.check_options_change(updated_repos)
+        return {
+            repo: packages
+            for repo, packages in option_updates.items()
+            if repo not in self.repo_release_failures
+        }
+
+    def find_repo_version(self) -> dict[str, str]:
+        """Resolve the selected release tag for each configured patch repository."""
+        repo_version: dict[str, str] = {}
 
         for repo in self.repo_details:
-            owner = self.repo_details[repo]['owner']
-            repo_name = self.repo_details[repo]['repo_name']
-            repo_type = self.repo_details[repo]['repo_type']
+            details = self.repo_details[repo]
+            owner = details['owner']
+            repo_name = details['repo_name']
+            repo_type = details['repo_type']
+            channel = details.get("release_channel", "stable")
 
             if not owner or not repo_name:
                 logger.error(f"Unable to find owner or repo of {repo}")
-                return None
+                return {}
 
-            if repo_type == 'github' or repo_type == 'gitlab':
-                headers = {
-                    "User-Agent": "MorpheUpdater",
-                    "Accept": "application/json",
-                }
+            headers = {
+                "User-Agent": "MorpheUpdater",
+                "Accept": "application/json",
+            }
 
             if repo_type == 'github':
-                api_url = f"https://api.github.com/repos/{owner}/{repo_name}/releases/latest"      
+                if channel == "prerelease":
+                    api_url = f"https://api.github.com/repos/{owner}/{repo_name}/releases?per_page=100"
+                else:
+                    api_url = f"https://api.github.com/repos/{owner}/{repo_name}/releases/latest"
 
                 token = os.getenv("GITHUB_TOKEN")
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
 
             elif repo_type == 'gitlab':
+                if channel != "stable":
+                    raise ValueError(
+                        f"Prerelease channel is not supported for GitLab repository {repo}"
+                    )
                 project_path = urllib.parse.quote(f"{owner}/{repo_name}", safe="")
                 api_url = f"https://gitlab.com/api/v4/projects/{project_path}/releases/permalink/latest"
-            
+
             else:
                 logger.warning(f" └── [✗] Unknown repo type: {repo_type} for {repo}")
                 continue
 
-            self.repo_details[repo].update({'api_url': api_url, 'headers': headers}) 
+            details.update({'api_url': api_url, 'headers': headers})
 
             try:
                 response = requests.get(api_url, headers=headers, timeout=10)
-                if response.status_code == 200:
-                    repo_version[repo] = re.findall(r"\d+", response.json().get("tag_name"))
-                    # repo_version[repo] = tuple(int(n) for n in re.findall(r"\d+", response.json().get("tag_name")))
-
-                elif response.status_code == 404:
-                    logger.warning(" └── [!] 404 error")
                 response.raise_for_status()
+                payload = response.json()
 
-            except requests.exceptions.RequestException as e:
-                logger.error(f" └── [!] Failed checking release for {owner}/{repo}: {e}")
+                if repo_type == 'github':
+                    selected_release = select_github_release(payload, channel)
+                    if selected_release is None:
+                        channel_label = "prerelease" if channel == "prerelease" else "stable release"
+                        logger.warning(
+                            f" └── [!] No published {channel_label} with a downloadable .mpp asset "
+                            f"found for '{owner}/{repo_name}'."
+                        )
+                        continue
+                else:
+                    selected_release = payload if isinstance(payload, dict) else None
+
+                tag_name = str((selected_release or {}).get("tag_name") or "").strip()
+                if not tag_name:
+                    logger.warning(f" └── [!] Release response for '{owner}/{repo_name}' has no tag name.")
+                    continue
+
+                # Reuse the exact release that was checked for updates; don't
+                # perform a second selection that could race a newer release.
+                details["release_data"] = selected_release
+                repo_version[repo] = tag_name
+
+            except (requests.exceptions.RequestException, ValueError) as e:
+                logger.error(f" └── [!] Failed checking release for {owner}/{repo_name}: {e}")
 
         return repo_version
 
-    def check_repo_update(self, new_repo_versions: dict[str, list[str]]) -> dict[str, set[str]]:
-        repo_search = {} 
+    def check_repo_update(self, new_repo_versions: dict[str, str]) -> dict[str, set[str]]:
+        repo_search = {}
 
         if self.repo_versions_json.is_file():
             logger.info("[*] Checking for repo updates...")
-            with open(self.repo_versions_json, "r", encoding="utf-8") as f:
-                cached_data = json.load(f)
-                for repo in self.repo_details:
-                    owner = self.repo_details[repo]['owner']
-                    if repo not in cached_data:
-                        logger.info(f" └── [!] {owner} repo is new. Will add to updated repos list")
-                        repo_search[repo] = self.check_repo(repo)    
-                    elif repo not in new_repo_versions:
-                        logger.warning(f" └── [✗] {owner} repo missing from parsed versions. Skipping.")
-                    else:
-                        cached_version = tuple(int(n) for n in cached_data[repo])
-                        new_version = tuple(int(n) for n in new_repo_versions[repo])
+            try:
+                with open(self.repo_versions_json, "r", encoding="utf-8") as f:
+                    cached_data = json.load(f)
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning(
+                    f" └── [!] Could not read repo_versions.json ({exc}); refreshing configured repositories."
+                )
+                cached_data = {}
 
-                        if new_version > cached_version:
-                            logger.info(f" └── [!] New repo version for {owner} repo. Will add to updated repos list.")
-                            repo_search[repo] = self.check_repo(repo)
-                        else:
-                            logger.info(f" └── [✓] Latest version of {owner} already used.") 
-      
+            if not isinstance(cached_data, dict):
+                logger.warning(" └── [!] repo_versions.json has an unexpected schema; refreshing configured repositories.")
+                cached_data = {}
+
+            for repo in self.repo_details:
+                owner = self.repo_details[repo]['owner']
+                if repo not in cached_data:
+                    logger.info(f" └── [!] {owner} repo is new. Will add to updated repos list")
+                    repo_search[repo] = self.check_repo(repo)
+                elif repo not in new_repo_versions:
+                    logger.warning(f" └── [✗] {owner} repo missing from parsed versions. Skipping.")
+                elif repo_release_changed(cached_data[repo], new_repo_versions[repo]):
+                    logger.info(
+                        f" └── [!] Selected release changed for {owner} repo "
+                        f"({cached_data[repo]} -> {new_repo_versions[repo]}). "
+                        "Will add to updated repos list."
+                    )
+                    repo_search[repo] = self.check_repo(repo)
+                else:
+                    logger.info(
+                        f" └── [✓] Selected release {new_repo_versions[repo]} of {owner} already used."
+                    )
+
         else:
             logger.info(f"[*] No repo_versions.json found. Adding all repos to updated repos list...")
             for repo in self.repo_details:
@@ -178,68 +254,105 @@ class Morphe:
 
         return repo_search
 
-    def build_repo_cache(self, updated_repos: dict[str, set[str]]) -> None:
+    def build_repo_cache(self, updated_repos: dict[str, set[str]]) -> set[str]:
+        cached_repos: set[str] = set()
         for repo in updated_repos:
-            owner = self.repo_details[repo]['owner']
-            repo_name = self.repo_details[repo]['repo_name']
-            repo_type = self.repo_details[repo]['repo_type']
-            api_url = self.repo_details[repo]['api_url']
-            headers = self.repo_details[repo]['headers']
+            details = self.repo_details[repo]
+            owner = details['owner']
+            repo_name = details['repo_name']
+            repo_type = details['repo_type']
+            response = details.get("release_data")
 
-            try:
-                res = (requests.get(api_url, headers=headers, timeout=15))
-                res.raise_for_status()
-                response = res.json()
-            except requests.exceptions.RequestException as e:
-                status = getattr(getattr(e, "response", None), "status_code", None)
-                if status == 404:
-                    logger.error(f" └── [!] Repo or release not found (404) for '{owner}/{repo_name}'. Skipping...")
-                else:
-                    logger.error(f" └── [!] Failed checking release for '{owner}/{repo_name}': {e}")
+            # find_repo_version normally supplies the selected release object.
+            # Keep a defensive fetch path for direct callers and older structures.
+            if response is None:
+                api_url = details['api_url']
+                headers = details['headers']
+                try:
+                    res = requests.get(api_url, headers=headers, timeout=15)
+                    res.raise_for_status()
+                    payload = res.json()
+                    response = (
+                        select_github_release(payload, details.get("release_channel", "stable"))
+                        if repo_type == "github"
+                        else payload
+                    )
+                except (requests.exceptions.RequestException, ValueError) as e:
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    if status == 404:
+                        logger.error(f" └── [!] Repo or release not found (404) for '{owner}/{repo_name}'. Skipping...")
+                    else:
+                        logger.error(f" └── [!] Failed checking release for '{owner}/{repo_name}': {e}")
+                    continue
+
+            if not isinstance(response, dict):
+                logger.error(f" └── [!] No usable release metadata for '{owner}/{repo_name}'.")
                 continue
 
             if repo_type == 'github':
                 asset_list = response.get("assets", [])
             elif repo_type == 'gitlab':
                 asset_list = response.get("assets", {}).get("links", [])
-
-            mpp_asset = next((a for a in asset_list if a.get("name", "").endswith(".mpp")), None)
-
-            if mpp_asset:
-                if repo_type == 'github':
-                    download_url = mpp_asset["browser_download_url"]
-                elif repo_type == 'gitlab':
-                    download_url = mpp_asset["direct_asset_url"]
-                file_name = mpp_asset["name"]
             else:
-                logger.error("No .mpp asset found in release.")
-                continue    
+                logger.warning(f" └── [!] Unknown repo type: {repo_type} for {repo}")
+                continue
 
-            tag_name = response.get('tag_name', "")
-            dest = self.project_root / "tools" / "morphe-data" / "patches" / f"{owner}-{repo_name}" / f"{tag_name}__{file_name}"
+            mpp_asset = next(
+                (asset for asset in asset_list if str(asset.get("name") or "").lower().endswith(".mpp")),
+                None,
+            )
+            if not mpp_asset:
+                logger.error("No .mpp asset found in release.")
+                continue
+
+            download_url = (
+                mpp_asset.get("browser_download_url")
+                if repo_type == "github"
+                else mpp_asset.get("direct_asset_url")
+            )
+            file_name = mpp_asset.get("name")
+            tag_name = str(response.get('tag_name') or "").strip()
+
+            if not download_url or not file_name or not tag_name:
+                logger.error(f" └── [!] Release '{tag_name or 'unknown'}' has an incomplete .mpp asset entry.")
+                continue
+
+            dest = (
+                self.project_root
+                / "tools"
+                / "morphe-data"
+                / "patches"
+                / f"{owner}-{repo_name}"
+                / f"{tag_name}__{file_name}"
+            )
             dest.parent.mkdir(parents=True, exist_ok=True)
 
-            for item in dest.parent.iterdir():
-                if item.is_file():
-                    item.unlink(missing_ok=True)
-
             dl_headers = {"User-Agent": "MorpheDownloader"}
+            tmp_path = dest.with_suffix(".tmp")
             try:
                 with requests.get(download_url, headers=dl_headers, stream=True, timeout=60) as r:
                     r.raise_for_status()
-                    tmp_path = dest.with_suffix(".tmp")
                     with open(tmp_path, "wb") as f:
                         for chunk in r.iter_content(chunk_size=128 * 1024):
                             if chunk:
                                 f.write(chunk)
-                    tmp_path.replace(dest)
-                    logger.info(f" └── [✓] Download complete for '{owner}': {dest.name}")
-                    self.repo_details[repo]['cached_repo'] = {'cached_mpp_path': dest}
-            except requests.exceptions.RequestException as e:
+                tmp_path.replace(dest)
+
+                # Preserve the previous working cache until the new bundle has
+                # downloaded and atomically replaced successfully.
+                for item in dest.parent.iterdir():
+                    if item.is_file() and item != dest and item.suffix.lower() in {".mpp", ".tmp"}:
+                        item.unlink(missing_ok=True)
+
+                logger.info(f" └── [✓] Download complete for '{owner}': {dest.name}")
+                details['cached_repo'] = {'cached_mpp_path': dest}
+                cached_repos.add(repo)
+            except (requests.exceptions.RequestException, OSError) as e:
                 logger.error(f" └── [!] Download failed for '{file_name}': {e}")
-                if "tmp_path" in locals() and tmp_path.exists():
-                    tmp_path.unlink(missing_ok=True)
+                tmp_path.unlink(missing_ok=True)
                 continue
+
+        return cached_repos
 
     def check_options_change(self, updated_repos: dict[str, set[str]]) -> dict[str, set[str]]:
         logger.info(f"\n[*] Checking for updates to options files...")
@@ -293,27 +406,29 @@ class Morphe:
                     updated_repos.setdefault(matched_repo, set()).add(package_name)
         return updated_repos
                     
-    def write_repo_versions_json(self, new_repo_versions: dict[str, list[str]]) -> None:
+    def write_repo_versions_json(self, new_repo_versions: dict[str, str]) -> None:
         logger.info("\n[*] Updating/creating repo version cache...")
 
-        try:
-            with open(self.repo_versions_json, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
-            logger.info(" └── [!] Updating repo version cache...")
-            self.repo_versions_json.parent.mkdir(parents=True, exist_ok=True)
-            data = {}
+        data = {}
+        if self.repo_versions_json.is_file():
+            try:
+                with open(self.repo_versions_json, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = loaded
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning(
+                    f" └── [!] Could not read existing repo version cache ({exc}); recreating it."
+                )
 
         data.update(new_repo_versions)
+        self.repo_versions_json.parent.mkdir(parents=True, exist_ok=True)
 
         try:
-            with open(self.repo_versions_json, "w", encoding="utf-8") as fi:
-                fi.write("{\n")
-                entries = [f'  {json.dumps(repo)}: {json.dumps(version)}' for repo, version in data.items()]
-                fi.write(",\n".join(entries))
-                fi.write("\n}\n") 
-            logger.info(f" └── [✓] '{self.repo_versions_json}' successfully updated.")
-
+            with open(self.repo_versions_json, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, sort_keys=True)
+                f.write("\n")
+            logger.info(f" └── [✓] '{self.repo_versions_json.name}' successfully updated.")
         except OSError as e:
             logger.error(f" └── [!] Failed to write {self.repo_versions_json.name}: {e}")
 
