@@ -218,6 +218,44 @@ class TestCompatibilityProfiles(unittest.TestCase):
         choice = select_compatibility_profile(profiles)
         self.assertEqual(choice.ordered_versions[0], "2.0.0")
 
+    def test_prefers_unsuffixed_variant_for_the_same_numeric_version(self) -> None:
+        patches = {
+            "shared": {
+                "repo": PatchCompatibility(
+                    "Shared patch",
+                    "repo",
+                    ("21.49.127-SECONDARY", "21.49.127"),
+                ),
+            },
+        }
+        profiles = build_compatibility_profiles(patches)
+        choice = select_compatibility_profile(profiles)
+
+        self.assertIsNotNone(choice)
+        self.assertEqual(
+            choice.ordered_versions,
+            ("21.49.127", "21.49.127-SECONDARY"),
+        )
+
+    def test_higher_numeric_variant_still_outranks_lower_unsuffixed_version(self) -> None:
+        patches = {
+            "shared": {
+                "repo": PatchCompatibility(
+                    "Shared patch",
+                    "repo",
+                    ("21.49.126", "21.49.127-SECONDARY"),
+                ),
+            },
+        }
+        profiles = build_compatibility_profiles(patches)
+        choice = select_compatibility_profile(profiles)
+
+        self.assertIsNotNone(choice)
+        self.assertEqual(
+            choice.ordered_versions,
+            ("21.49.127-SECONDARY", "21.49.126"),
+        )
+
     def test_universal_only_profiles_resolve_latest_sentinel(self) -> None:
         profiles = build_compatibility_profiles(
             {"one": {"repo": PatchCompatibility("Universal", "repo")}}
