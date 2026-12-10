@@ -237,6 +237,76 @@ class TestCompatibilityProfiles(unittest.TestCase):
         self.assertEqual(profiles[0].patches["feature"].repo, "first")
 
 
+
+class TestVersionOrdering(unittest.TestCase):
+    def test_unqualified_release_precedes_suffixed_variant_on_numeric_tie(self) -> None:
+        patches = {
+            "shared": {
+                "repo": PatchCompatibility(
+                    "Shared patch",
+                    "repo",
+                    ("21.49.127-SECONDARY", "21.49.127"),
+                ),
+            },
+        }
+
+        profiles = build_compatibility_profiles(patches)
+
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(
+            profiles[0].versions,
+            ("21.49.127", "21.49.127-SECONDARY"),
+        )
+
+    def test_numeric_version_still_outweighs_release_variant_preference(self) -> None:
+        patches = {
+            "shared": {
+                "repo": PatchCompatibility(
+                    "Shared patch",
+                    "repo",
+                    (
+                        "21.49.127-SECONDARY",
+                        "21.49.127",
+                        "21.50.0-beta",
+                        "21.50.0",
+                    ),
+                ),
+            },
+        }
+
+        profiles = build_compatibility_profiles(patches)
+
+        self.assertEqual(
+            profiles[0].versions,
+            (
+                "21.50.0",
+                "21.50.0-beta",
+                "21.49.127",
+                "21.49.127-SECONDARY",
+            ),
+        )
+
+    def test_explicit_preference_can_still_select_suffixed_variant(self) -> None:
+        patches = {
+            "shared": {
+                "repo": PatchCompatibility(
+                    "Shared patch",
+                    "repo",
+                    ("21.49.127-SECONDARY", "21.49.127"),
+                ),
+            },
+        }
+
+        profiles = build_compatibility_profiles(patches)
+        choice = select_compatibility_profile(
+            profiles,
+            preferred_version="21.49.127-SECONDARY",
+        )
+
+        self.assertIsNotNone(choice)
+        self.assertEqual(choice.ordered_versions[0], "21.49.127-SECONDARY")
+
+
 class TestTargetOptions(unittest.TestCase):
     def test_profile_filtering_does_not_mutate_saved_options(self) -> None:
         source = [{
