@@ -91,12 +91,19 @@ class Morphe:
         updated_repos = self.check_repo_update(new_repo_versions)
 
         if updated_repos:
-            self.build_repo_cache(updated_repos)  
-            self.write_repo_versions_json(new_repo_versions)
+            cached_repos = self.build_repo_cache(updated_repos)
+            # Do not record a release tag unless its bundle was downloaded.
+            # Otherwise a transient network failure would suppress retries.
+            cacheable_versions = {
+                repo: tag
+                for repo, tag in new_repo_versions.items()
+                if repo not in updated_repos or repo in cached_repos
+            }
+            self.write_repo_versions_json(cacheable_versions)
 
         if all(repo in updated_repos for repo in self.repo_details):
             return updated_repos
-        
+
         return self.check_options_change(updated_repos)
 
     def find_repo_version(self) -> dict[str, str]:
@@ -215,7 +222,8 @@ class Morphe:
 
         return repo_search
 
-    def build_repo_cache(self, updated_repos: dict[str, set[str]]) -> None:
+    def build_repo_cache(self, updated_repos: dict[str, set[str]]) -> set[str]:
+        cached_repos: set[str] = set()
         for repo in updated_repos:
             details = self.repo_details[repo]
             owner = details['owner']
@@ -306,10 +314,13 @@ class Morphe:
 
                 logger.info(f" └── [✓] Download complete for '{owner}': {dest.name}")
                 details['cached_repo'] = {'cached_mpp_path': dest}
-            except requests.exceptions.RequestException as e:
+                cached_repos.add(repo)
+            except (requests.exceptions.RequestException, OSError) as e:
                 logger.error(f" └── [!] Download failed for '{file_name}': {e}")
                 tmp_path.unlink(missing_ok=True)
                 continue
+
+        return cached_repos
 
     def check_options_change(self, updated_repos: dict[str, set[str]]) -> dict[str, set[str]]:
         logger.info(f"\n[*] Checking for updates to options files...")
