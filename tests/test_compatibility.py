@@ -84,6 +84,20 @@ class TestMorpheCompatibilityParser(unittest.TestCase):
             ),
         )
 
+    def test_accepts_morphe_logger_prefix_before_first_index(self) -> None:
+        logger_prefixed = PIKO_LIST_PATCHES.replace("Index: 0", "INFO: Index: 0", 1)
+        parsed = parse_morphe_patch_compatibility(logger_prefixed)
+        self.assertEqual(
+            versions_for_package(parsed["Disable Play Store updates"], "com.twitter.android"),
+            (
+                "12.19.1-release.0",
+                "12.45.1-prod.01",
+                "12.46.1-prod.01",
+                "12.47.0-prod.01",
+                "12.48.1-prod.01",
+            ),
+        )
+
     def test_distinguishes_universal_from_unrelated_package(self) -> None:
         parsed = parse_morphe_patch_compatibility(PIKO_LIST_PATCHES)
         self.assertEqual(versions_for_package(parsed["Universal helper"], "com.twitter.android"), ())
