@@ -171,13 +171,34 @@ def versions_for_package(
     return tuple(dict.fromkeys(version for versions in matching for version in (versions or ())))
 
 
-def version_sort_key(version: str) -> tuple[tuple[tuple[int, object], ...], str]:
-    """A deterministic natural version key that preserves original strings."""
+def version_sort_key(
+    version: str,
+) -> tuple[tuple[tuple[int, object], ...], int, tuple[tuple[int, object], ...], str]:
+    """Sort versions naturally, preferring an unsuffixed build for equal numeric versions.
+
+    A suffix such as "-SECONDARY" remains a valid fallback, but must not outrank
+    the canonical version when both have the same numeric components. A higher
+    numeric version still outranks a lower one regardless of its suffix.
+    """
+    value = str(version).strip()
+    numeric_match = re.match(r"^(\d+(?:\.\d+)*)(.*)$", value)
+    if numeric_match:
+        numeric_core = tuple(
+            (0, int(part)) for part in numeric_match.group(1).split(".")
+        )
+        suffix = numeric_match.group(2).strip()
+        suffix_tokens = tuple(
+            (0, int(token)) if token.isdigit() else (1, token.casefold())
+            for token in re.findall(r"\d+|[A-Za-z]+", suffix)
+        )
+        return numeric_core, int(not suffix), suffix_tokens, value.casefold()
+
+    # Retain the previous natural ordering for non-numeric version schemes.
     tokens = tuple(
         (0, int(token)) if token.isdigit() else (1, token.casefold())
-        for token in re.findall(r"\d+|[A-Za-z]+", str(version))
+        for token in re.findall(r"\d+|[A-Za-z]+", value)
     )
-    return tokens, str(version).casefold()
+    return tokens, 1, (), value.casefold()
 
 
 def build_compatibility_profiles(
