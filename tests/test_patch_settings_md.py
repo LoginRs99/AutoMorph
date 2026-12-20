@@ -144,6 +144,50 @@ class TestPatchSettingsMarkdown(unittest.TestCase):
         self.assertFalse(updated[0]["patches"]["Hide ads"]["enabled"])
         self.assertEqual(updated[0]["patches"]["Custom header"]["options"]["headerText"], "Twitter")
 
+    def test_rich_export_includes_agent_guide_descriptions_versions_and_option_schema(self) -> None:
+        sample_cli = (
+            "Index: 0\n"
+            "Name: Custom header\n"
+            "Description: Replaces the app header title.\n"
+            "Package name: com.twitter.android\n"
+            "Compatible versions:\n"
+            "\t12.19.1-release.0\n"
+            "\t12.19.0\n"
+            "Options:\n"
+            "\tKey: headerText\n"
+            "\tDescription: Text displayed in top bar.\n"
+            "\tType: String\n"
+            "\tDefault: Twitter\n"
+            "\tKey: compact\n"
+            "\tDescription: Use compact spacing.\n"
+            "\tType: Boolean\n"
+        )
+        fake_meta = patch_settings_md._parse_list_patches_output(sample_cli)
+        self.assertEqual(fake_meta["Custom header"]["description"], "Replaces the app header title.")
+        self.assertEqual(fake_meta["Custom header"]["versions"]["com.twitter.android"], ["12.19.1-release.0", "12.19.0"])
+        self.assertEqual(fake_meta["Custom header"]["options"]["headerText"]["type"], "String")
+
+        from unittest.mock import patch
+        with patch.object(patch_settings_md, "_load_bundle_patch_metadata", return_value=fake_meta):
+            md, _ = patch_settings_md.export_markdown(self.options_dir, with_descriptions=True)
+
+        self.assertIn("**AI Agent Editing Guide", md)
+        self.assertIn("> **Bundle:** version `1.0.0` · sha256 `deadbeef`", md)
+        self.assertIn("> **Description:** Replaces the app header title.", md)
+        self.assertIn("> **Compatible versions:** `12.19.1-release.0`, `12.19.0`", md)
+        self.assertIn("> **Options schema:**", md)
+        self.assertIn("> - `headerText` (`String`, default: `Twitter`): Text displayed in top bar.", md)
+        self.assertIn("> - `compact` (`Boolean`): Use compact spacing.", md)
+
+        # Round-trip import must safely ignore all `>` read-only guide/metadata lines
+        res = patch_settings_md.apply_markdown_import(
+            md.replace("- [ ] Custom header", "- [x] Custom header"),
+            self.options_dir,
+            dry_run=True,
+        )
+        self.assertEqual(len(res["changes"]), 1)
+        self.assertIn("ENABLED: Custom header", res["changes"][0])
+
 
 if __name__ == "__main__":
     unittest.main()
