@@ -1232,6 +1232,100 @@ class TestGitHubRelease(unittest.TestCase):
                 names = zf.namelist()
             self.assertEqual(names, ["ginlemon.flowerfree-660300-config.arm64_v8a.apk"])
 
+    def test_18_smart_digest_lagging_and_skip_reasons(self) -> None:
+        mock_apprise_mod = MagicMock()
+        mock_apobj = MagicMock()
+        mock_apprise_mod.Apprise.return_value = mock_apobj
+        mock_apprise_mod.NotifyFormat.MARKDOWN = "markdown"
+        mock_apprise_mod.NotifyType.SUCCESS = "success"
+        mock_apprise_mod.NotifyType.FAILURE = "failure"
+        mock_apprise_mod.NotifyType.INFO = "info"
+
+        release_state = {
+            "com.twitter.android": {
+                "12.19.1-release.0": {
+                    "tag": "x-lg-v12.19.1-release.0",
+                    "release_url": "https://github.com/user/builds/releases/tag/x-lg-v12.19.1-release.0",
+                    "published_at": "2026-12-01T10:00:00+00:00",
+                    "slug": "x-lg",
+                    "sha256": "a" * 64,
+                    "applied_patches": ["Piko"],
+                    "asset_name": "x-lg-12.19.1-release.0-arm64-v8a-morphe.apk",
+                }
+            }
+        }
+        patch_failures = {
+            "com.twitter.android": {
+                "target_versions": [("12.45.1-prod.01", False)],
+                "attempts": [{"stage": "Morphe Patching", "reason": "ERROR: Failed: Block redirecting to X Lite"}],
+            }
+        }
+        skipped = [
+            {"package_name": "com.zhiliaoapp.musically", "clean_name": "TikTok", "version_name": "47.9.3", "reason": "already_published"},
+            {"package_name": "com.broken.app", "clean_name": "Broken", "version_name": "1.0", "reason": "missing_apk_file"},
+        ]
+
+        with patch.object(github_release, "apprise", mock_apprise_mod), \
+             patch.dict(os.environ, {"APPRISE_URL": "discord://id/tok", "APPRISE_NOTIFY_ON_FAILURE": "true"}):
+            # 1. Quiet run with APPRISE_NOTIFY_ON_SKIP unset (false) -> no notification
+            github_release.send_apprise_notification([], "user/builds", skipped_items=skipped)
+            self.assertEqual(mock_apobj.notify.call_count, 0)
+
+            # 2. Failure alert includes Still serving tag + missing APK skip warning
+            github_release.send_apprise_failure_notification(
+                patch_failures, [], "user/builds", release_state=release_state, skipped_items=skipped
+            )
+            fail_body = mock_apobj.notify.call_args.kwargs["body"]
+            self.assertIn("Still serving: [x-lg-v12.19.1-release.0](<https://github.com/user/builds/releases/tag/x-lg-v12.19.1-release.0>)", fail_body)
+            self.assertIn("### Skipped (missing files/metadata)", fail_body)
+            self.assertIn("Broken", fail_body)
+
+            # 3. Release digest includes Unchanged / Skipped summary
+            github_release.send_apprise_notification(
+                [{"package_name": "com.reddit.frontpage", "clean_name": "Reddit", "version_name": "2026.45.0", "tag": "reddit-v2026.45.0", "diff_summary": "Updated"}],
+                "user/builds",
+                skipped_items=skipped,
+            )
+            pub_body = mock_apobj.notify.call_args.kwargs["body"]
+            self.assertIn("### Unchanged / Skipped", pub_body)
+            self.assertIn("**Already up to date:** 1 (TikTok)", pub_body)
+
+        # 4. Quiet run with APPRISE_NOTIFY_ON_SKIP=true sends info digest
+        with patch.object(github_release, "apprise", mock_apprise_mod), \
+             patch.dict(os.environ, {"APPRISE_URL": "discord://id/tok", "APPRISE_NOTIFY_ON_SKIP": "true"}):
+            github_release.send_apprise_notification([], "user/builds", skipped_items=skipped)
+            self.assertEqual(mock_apobj.notify.call_args.kwargs["title"], "AutoMorph: 0 releases (2 skipped)")
+
+        # 5. _record_failed_targets_state sets lagging_target and clears on publish
+        github_release._record_failed_targets_state(release_state, patch_failures, [])
+        self.assertEqual(release_state["_failed_targets"]["com.twitter.android"]["target_version"], "12.45.1-prod.01")
+
+        self.config_path.write_text("packages:\n  - package_name: com.twitter.android\n", encoding="utf-8")
+        dummy_apk = self.tmp / "x.apk"
+        self.patched_json.write_text(
+            json.dumps({
+                "com.twitter.android": {
+                    "12.19.1-release.0": _make_patched_entry("com.twitter.android", "12.19.1-release.0", 312190100, dummy_apk, ["Piko"], clean_name="X LG")
+                }
+            }),
+            encoding="utf-8",
+        )
+        get_resp = MagicMock(status_code=404)
+        put_resp = MagicMock(status_code=201)
+        with patch.dict(os.environ, {"GITHUB_RELEASE_UPDATE_README": "true", "GITHUB_RELEASE_UPDATE_CATALOG": "true"}), \
+             patch("github_release.requests.get", return_value=get_resp), \
+             patch("github_release.requests.put", return_value=put_resp) as mock_put:
+            github_release.publish_repo_readme(self.state_dir, self.patched_json, release_state, "user/builds", "tok", project_root=self.tmp)
+            readme_dec = base64.b64decode(mock_put.call_args.kwargs["json"]["content"]).decode("utf-8")
+            self.assertIn("*(⚠️ failed `v12.45.1-prod.01`)*", readme_dec)
+
+            github_release.publish_repo_catalog(self.state_dir, self.patched_json, release_state, "user/builds", "tok", project_root=self.tmp)
+            cat_dec = json.loads(base64.b64decode(mock_put.call_args.kwargs["json"]["content"]).decode("utf-8"))
+            self.assertEqual(cat_dec["apps"][0]["lagging_target"], "12.45.1-prod.01")
+
+        github_release._record_failed_targets_state(release_state, {}, [{"package_name": "com.twitter.android"}])
+        self.assertNotIn("_failed_targets", release_state)
+
 
 if __name__ == "__main__":
     unittest.main()

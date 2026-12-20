@@ -1228,6 +1228,7 @@ def publish_package(
     slug: str | None = None,
     project_root: Path | None = None,
     state_dir: Path | None = None,
+    skipped_items: list[dict[str, str]] | None = None,
 ) -> dict[str, Any] | bool:
     """
     Upserts a GitHub Release for a single patched package version and streams
@@ -1253,8 +1254,22 @@ def publish_package(
     if apk_path is None:
         if not apk_location:
             logger.warning(f"[!] Skipping {package_name} (v{version_name}): missing APK file location in patched.json")
+            if skipped_items is not None:
+                skipped_items.append({
+                    "package_name": package_name,
+                    "clean_name": clean_name,
+                    "version_name": version_name,
+                    "reason": "missing_apk_location",
+                })
         else:
             logger.warning(f"[!] Skipping {package_name} (v{version_name}): APK file missing at {apk_location}")
+            if skipped_items is not None:
+                skipped_items.append({
+                    "package_name": package_name,
+                    "clean_name": clean_name,
+                    "version_name": version_name,
+                    "reason": "missing_apk_file",
+                })
         return False
 
     inspected = _inspect_apk_manifest(apk_path)
@@ -1286,6 +1301,13 @@ def publish_package(
         )
         _refresh_existing_release_obtainium_link(repo, token, existing_tag, obtainium_deeplink)
         logger.info(f"[i] Skipping {package_name} (v{version_name}): already published at {existing_tag}")
+        if skipped_items is not None:
+            skipped_items.append({
+                "package_name": package_name,
+                "clean_name": clean_name,
+                "version_name": version_name,
+                "reason": "already_published",
+            })
         return False
 
     prev_entry = _get_latest_published_entry(release_state, package_name)
@@ -1832,6 +1854,8 @@ def _collect_active_published_records(
             repo=repo,
         )
         obtainium_add_url = _build_obtainium_deeplink(app_entry)
+        failed_info = (release_state.get("_failed_targets") or {}).get(package_name)
+        lagging_target = str(failed_info.get("target_version") or "") if isinstance(failed_info, dict) else ""
 
         records.append({
             "slug": slug,
@@ -1839,6 +1863,7 @@ def _collect_active_published_records(
             "package_name": package_name,
             "patched_package_name": patched_pkg,
             "version_name": ver_name,
+            "lagging_target": lagging_target,
             "version_code": version_code,
             "arch": arch,
             "min_sdk": min_sdk,
@@ -1935,6 +1960,8 @@ def publish_repo_readme(
         for r in records:
             app_cell = f"**{r['clean_name']}** (`{r['slug']}`)"
             ver_cell = f"`v{r['version_name']}`"
+            if r.get("lagging_target"):
+                ver_cell += f" *(⚠️ failed `v{r['lagging_target']}`)*"
             if r["min_sdk"] is not None and r["target_sdk"] is not None:
                 sdk_cell = f"API {r['min_sdk']}–{r['target_sdk']}"
             elif r["min_sdk"] is not None:
@@ -2103,6 +2130,7 @@ def publish_repo_catalog(
             "release_url": r["release_url"],
             "apk_url": r["apk_url"],
             "obtainium_add_url": r["obtainium_add_url"],
+            "lagging_target": r.get("lagging_target") or None,
         }
         for r in records
     ]
@@ -2193,12 +2221,65 @@ def _dispatch_apprise(title: str, body: str, notify_type: str = "info") -> None:
         logger.warning(f"[!] Failed to send Apprise notification: {e}")
 
 
-def send_apprise_notification(published_items: list[dict[str, Any]], repo: str) -> None:
+def _format_skip_summary_lines(skipped_items: list[dict[str, str]] | None) -> list[str]:
+    """Formats a compact Markdown summary of skipped packages grouped by reason."""
+    if not skipped_items:
+        return []
+    labels = {
+        "already_published": "Already up to date",
+        "missing_apk_location": "Missing APK path in patched.json",
+        "missing_apk_file": "APK file missing on disk",
+        "missing_metadata": "Missing version metadata",
+        "inactive": "Inactive in config.yaml",
+    }
+    grouped: dict[str, list[str]] = {}
+    for item in skipped_items:
+        reason = str(item.get("reason") or "skipped")
+        name = _markdown_escape(item.get("clean_name") or item.get("package_name") or "Unknown")
+        grouped.setdefault(reason, []).append(name)
+
+    lines: list[str] = []
+    for reason, names in grouped.items():
+        label = labels.get(reason, reason.replace("_", " ").capitalize())
+        preview = ", ".join(names[:5])
+        if len(names) > 5:
+            preview += f" (+{len(names) - 5} more)"
+        lines.append(f"- **{label}:** {len(names)} ({preview})")
+    return lines
+
+
+def send_apprise_notification(
+    published_items: list[dict[str, Any]],
+    repo: str,
+    skipped_items: list[dict[str, str]] | None = None,
+) -> None:
     """
     Sends an accessible release digest with consistent headings, explicit labels,
     descriptive release links, and a success notification type.
+    When `APPRISE_NOTIFY_ON_SKIP=true` and no items were published, sends a
+    compact skipped/unchanged digest.
     """
-    if not os.getenv("APPRISE_URL", "").strip() or not published_items:
+    if not os.getenv("APPRISE_URL", "").strip():
+        return
+
+    skip_list = list(skipped_items or [])
+    if not published_items:
+        if not _parse_bool_env("APPRISE_NOTIFY_ON_SKIP", default=False) or not skip_list:
+            return
+        repo_url = f"https://github.com/{repo}"
+        lines = [
+            "## AutoMorph run summary (no new releases)",
+            "",
+            f"**Build repository:** [Open {repo}](<{repo_url}>)",
+            "",
+            "### Unchanged / Skipped",
+            *_format_skip_summary_lines(skip_list),
+        ]
+        _dispatch_apprise(
+            title=f"AutoMorph: 0 releases ({len(skip_list)} skipped)",
+            body="\n".join(lines),
+            notify_type="info",
+        )
         return
 
     repo_url = f"https://github.com/{repo}"
@@ -2225,6 +2306,9 @@ def send_apprise_notification(published_items: list[dict[str, Any]], repo: str) 
             f"   - [Open GitHub release for {clean_name}](<{release_url}>)",
         ])
 
+    if skip_list:
+        release_lines.extend(["", "### Unchanged / Skipped", *_format_skip_summary_lines(skip_list)])
+
     title = (
         f"AutoMorph: {len(published_items)} GitHub release"
         f"{'s' if len(published_items) != 1 else ''} published"
@@ -2236,10 +2320,13 @@ def send_apprise_failure_notification(
     patch_failures: dict[str, Any] | None,
     cert_mismatches: list[dict[str, Any]],
     repo: str,
+    release_state: dict[str, Any] | None = None,
+    skipped_items: list[dict[str, str]] | None = None,
 ) -> None:
     """
-    Sends a structured failure digest with explicit failure categories and
-    actionable context when APPRISE_NOTIFY_ON_FAILURE is enabled.
+    Sends a structured failure digest with explicit failure categories,
+    still-serving/lagging release context, and non-trivial skip warnings
+    when APPRISE_NOTIFY_ON_FAILURE is enabled.
     """
     if not _parse_bool_env("APPRISE_NOTIFY_ON_FAILURE", default=True):
         return
@@ -2284,6 +2371,11 @@ def send_apprise_failure_notification(
                 f"   - Stage: {stage}",
                 f"   - Reason: {reason}",
             ])
+            active_pub = _get_latest_published_entry(release_state, pkg_name) if isinstance(release_state, dict) else None
+            if active_pub and active_pub.get("tag"):
+                active_tag = str(active_pub["tag"])
+                active_url = str(active_pub.get("release_url") or f"{repo_url}/releases/tag/{quote(active_tag, safe='-._')}")
+                body_lines.append(f"   - Still serving: [{_markdown_escape(active_tag)}](<{active_url}>)")
 
     if cert_mismatches:
         body_lines.extend(["", "### Signing certificate alerts"])
@@ -2299,10 +2391,60 @@ def send_apprise_failure_notification(
                 "   - Upload blocked to protect update/signature compatibility.",
             ])
 
+    non_trivial_skips = [
+        item for item in (skipped_items or [])
+        if item.get("reason") in ("missing_apk_location", "missing_apk_file", "missing_metadata")
+    ]
+    if non_trivial_skips:
+        body_lines.extend(["", "### Skipped (missing files/metadata)", *_format_skip_summary_lines(non_trivial_skips)])
+
     issue_count = len(failures) + len(cert_mismatches)
     title = f"AutoMorph: {issue_count} build issue{'s' if issue_count != 1 else ''}"
     _dispatch_apprise(title=title, body="\n".join(body_lines), notify_type="failure")
 
+
+
+def _record_failed_targets_state(
+    release_state: dict[str, Any],
+    patch_failures: dict[str, Any] | None,
+    published_items: list[dict[str, Any]],
+) -> None:
+    """Persists latest failed target versions in `release_state` and clears them once published."""
+    failed_targets = release_state.get("_failed_targets")
+    if not isinstance(failed_targets, dict):
+        failed_targets = {}
+
+    for item in published_items:
+        pkg = item.get("package_name")
+        if pkg:
+            failed_targets.pop(pkg, None)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for pkg_name, fail_info in (patch_failures or {}).items():
+        ver_str = "unknown"
+        reason = "Unknown failure"
+        if isinstance(fail_info, dict):
+            targets = fail_info.get("target_versions") or []
+            attempts = fail_info.get("attempts") or []
+            last_attempt = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
+            reason = str(last_attempt.get("reason") or "Unknown failure")
+            ver_str = (
+                str(targets[0][0])
+                if targets and isinstance(targets[0], (list, tuple))
+                else (str(targets[0]) if targets else "unknown")
+            )
+        elif fail_info:
+            reason = str(fail_info)
+        failed_targets[pkg_name] = {
+            "target_version": ver_str,
+            "reason": reason,
+            "failed_at": now_iso,
+        }
+
+    if failed_targets:
+        release_state["_failed_targets"] = failed_targets
+    else:
+        release_state.pop("_failed_targets", None)
 
 
 def main(
@@ -2376,6 +2518,7 @@ def main(
         checked_count = 0
         skipped_count = 0
         failed_count = 0
+        skipped_items: list[dict[str, str]] = []
 
         # Evaluate every package in patched.json so all packages are counted and
         # logged, even when patched from the current run is empty.
@@ -2383,10 +2526,12 @@ def main(
             if active_packages is not None and package_name not in active_packages:
                 logger.info(f"[i] Skipping {package_name}: app is no longer configured/active.")
                 skipped_count += 1
+                skipped_items.append({"package_name": package_name, "clean_name": _resolve_display_name(package_name, ""), "reason": "inactive"})
                 continue
             if not isinstance(versions, dict) or not versions:
                 checked_count += 1
                 skipped_count += 1
+                skipped_items.append({"package_name": package_name, "clean_name": _resolve_display_name(package_name, ""), "reason": "missing_metadata"})
                 logger.warning(f"[!] Skipping {package_name}: no version entries in patched.json")
                 continue
             latest_ver = _select_active_version_entry(
@@ -2398,6 +2543,7 @@ def main(
             if not latest_ver:
                 checked_count += 1
                 skipped_count += 1
+                skipped_items.append({"package_name": package_name, "clean_name": _resolve_display_name(package_name, ""), "reason": "missing_metadata"})
                 logger.warning(f"[!] Skipping {package_name}: missing version metadata in patched.json")
                 continue
             active_versions.setdefault(package_name, latest_ver)
@@ -2413,6 +2559,7 @@ def main(
             if not isinstance(version_entry, dict):
                 logger.warning(f"[!] Skipping {package_name} (v{version_name}): missing version metadata in patched.json")
                 skipped_count += 1
+                skipped_items.append({"package_name": package_name, "clean_name": _resolve_display_name(package_name, ""), "version_name": version_name, "reason": "missing_metadata"})
                 continue
             try:
                 mismatches_before = len(cert_mismatches)
@@ -2429,6 +2576,7 @@ def main(
                     slug=slugs.get(package_name),
                     project_root=project_root,
                     state_dir=state_dir,
+                    skipped_items=skipped_items,
                 )
                 if pub_result:
                     touched_packages.add(package_name)
@@ -2503,6 +2651,8 @@ def main(
             except Exception as e:
                 logger.error(f"[✗] Failed to publish Obtainium config release: {e}")
 
+        _record_failed_targets_state(release_state, patch_failures, published_items)
+
         try:
             publish_repo_readme(
                 state_dir=state_dir,
@@ -2535,8 +2685,14 @@ def main(
             logger.error(f"[✗] Failed to update builds repository catalog.json: {e}")
 
         _write_json(release_state, state_file)
-        send_apprise_notification(published_items, repo)
-        send_apprise_failure_notification(patch_failures, cert_mismatches, repo)
+        send_apprise_notification(published_items, repo, skipped_items=skipped_items)
+        send_apprise_failure_notification(
+            patch_failures,
+            cert_mismatches,
+            repo,
+            release_state=release_state,
+            skipped_items=skipped_items,
+        )
         logger.info(
             f"[*] GitHub Releases summary: {checked_count} candidate(s) checked, "
             f"{len(published_items)} uploaded, {skipped_count} skipped, {failed_count} failed."
