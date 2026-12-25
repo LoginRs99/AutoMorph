@@ -56,7 +56,7 @@ flowchart LR
 
 ### 2. Build & Publish the Fork Image (GHCR)
 
-The Dockerfile pins Morphe Desktop **2.6.2** and verifies the downloaded JAR against its SHA-256 checksum. The image includes Java 21, as required by Morphe. Keep the `tools/morphe-data` persistent mount: it contains the signing keystore and cached Morphe data. Do not delete it during upgrades, or APK signing identity may change.
+The Dockerfile pins Morphe Desktop **2.8.0** and verifies the downloaded JAR against its SHA-256 checksum. The image includes Java 21, as required by Morphe. Keep the `tools/morphe-data` persistent mount: it contains the signing keystore and cached Morphe data. Do not delete it during upgrades, or APK signing identity may change.
 
 1. Enable **GitHub Actions** on your forked `AutoMorph` repository.
 2. Push to `main` (or run [`.github/workflows/docker-publish.yaml`](.github/workflows/docker-publish.yaml) manually) to publish `ghcr.io/loginrs99/automorph:latest` (replace `loginrs99` with your username if using your own fork).

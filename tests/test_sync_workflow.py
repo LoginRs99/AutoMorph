@@ -27,9 +27,9 @@ class TestUpstreamSyncWorkflow(unittest.TestCase):
 
     def test_morphe_desktop_version_is_checksum_pinned(self) -> None:
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("ARG MORPHE_VERSION=2.6.3", dockerfile)
+        self.assertIn("ARG MORPHE_VERSION=2.8.0", dockerfile)
         self.assertIn(
-            "ARG MORPHE_SHA256=21f8c7a3f92a809d1d0f1927e6cd132eb3c0b5cc044341f55a3892ae90254628",
+            "ARG MORPHE_SHA256=75553a93e8fe8e12032a0e0ce1129191a8acd6e8198362e43dc2611214e5ead0",
             dockerfile,
         )
         self.assertIn("sha256sum -c -", dockerfile)

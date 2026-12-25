@@ -1,5 +1,5 @@
 # ---- Stage 1: build a trimmed Java 21 runtime & fetch morphe ----
-FROM alpine:3.21 AS jre-build
+FROM alpine:3.24 AS jre-build
 
 RUN apk add --no-cache \
     openjdk21-jdk \
@@ -24,7 +24,7 @@ RUN KEYSTORE=$(find /usr/lib/jvm -name cacerts | head -n 1) && \
     /rootfs/opt/java/runtime/bin/java -version
 
 ARG MORPHE_VERSION=2.8.0
-ARG MORPHE_SHA256=21f8c7a3f92a809d1d0f1927e6cd132eb3c0b5cc044341f55a3892ae90254628
+ARG MORPHE_SHA256=75553a93e8fe8e12032a0e0ce1129191a8acd6e8198362e43dc2611214e5ead0
 RUN wget -q -O /rootfs/automorph/tools/morphe-desktop-${MORPHE_VERSION}-all.jar \
     "https://github.com/MorpheApp/morphe-desktop/releases/download/v${MORPHE_VERSION}/morphe-desktop-${MORPHE_VERSION}-all.jar" && \
     echo "${MORPHE_SHA256}  /rootfs/automorph/tools/morphe-desktop-${MORPHE_VERSION}-all.jar" | sha256sum -c - && \
@@ -32,7 +32,7 @@ RUN wget -q -O /rootfs/automorph/tools/morphe-desktop-${MORPHE_VERSION}-all.jar 
 
 
 # ---- Stage 2: app image ----
-FROM python:3.12-alpine3.21
+FROM python:3.12-alpine3.24
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
